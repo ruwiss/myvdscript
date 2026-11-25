@@ -155,6 +155,7 @@ async fn video_info(url: &str) -> Result<Value, String> {
     let out = run_with_retry(|| {
         vec![
             "--skip-download".into(),
+            "--ignore-no-formats-error".into(),
             "--dump-single-json".into(),
             "--no-warnings".into(),
             "--no-playlist".into(),
@@ -217,6 +218,7 @@ pub async fn fetch_transcript(url: String, lang: String, auto: bool) -> Result<T
     let out = run_with_retry(|| {
         vec![
             "--skip-download".into(),
+            "--ignore-no-formats-error".into(),
             "--no-warnings".into(),
             "--no-playlist".into(),
             "--sleep-requests".into(),
@@ -315,7 +317,7 @@ async fn grab_subs(url: &str, dir: &std::path::Path, langs: &str) -> Result<std:
     let out_tpl = dir.join("sub").to_string_lossy().to_string();
     let (url, langs) = (url.to_string(), langs.to_string());
     run_with_retry(move || {
-        let mut a: Vec<String> = vec!["--skip-download".into(), "--no-warnings".into(), "--no-playlist".into()];
+        let mut a: Vec<String> = vec!["--skip-download".into(), "--ignore-no-formats-error".into(), "--no-warnings".into(), "--no-playlist".into()];
         for t in [
             "SA_TITLE:%(title)s",
             "SA_LANG:%(language)s",
