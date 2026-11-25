@@ -196,6 +196,10 @@ export function onYtdlpStatus(cb: (msg: string) => void) {
   return listen<string>("ytdlp-status", (e) => cb(e.payload));
 }
 
+export function onYoutubeAccessIssue(cb: () => void) {
+  return listen("youtube-access-issue", () => cb());
+}
+
 /** Bir video istatistiği güncellendiğinde (arka planda tek tek) çağrılır. */
 export function onVideoStat(cb: (s: VideoStat) => void) {
   return listen<VideoStat>("video-stat", (e) => cb(e.payload));

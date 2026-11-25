@@ -83,7 +83,7 @@ export function useVideoStats(metas: ProjectMeta[], ready: boolean) {
         return next;
       });
       setFailed(Math.max(0, urls.length - got.length));
-      setLastUpdated(Date.now());
+      if (got.length > 0) setLastUpdated(Math.max(...got.map((s) => s.fetchedAt)));
     } catch (e) {
       setError(String(e));
       setFailed(urls.length);

@@ -151,18 +151,22 @@ export function useProjectStore({ patchSettings, lifecycle }: Opts) {
   /** Projeyi siler (açık olan da olabilir); açık proje silinirse hiçbir proje açık kalmaz. */
   const deleteById = useCallback(
     async (id: string) => {
-      const open = projectRef.current?.id === id;
       lifecycle.current.cancel(id);
-      if (open) saver.cancel();
-      await chain.current;
-      await api.deleteProject(id);
-      if (open) {
-        show(null);
-        lifecycle.current.reset();
-      }
-      await refreshProjects();
+      await serial(async () => {
+        const open = projectRef.current?.id === id;
+        if (open) {
+          saver.cancel();
+          await saver.flush();
+        }
+        await api.deleteProject(id);
+        if (open) {
+          show(null);
+          lifecycle.current.reset();
+        }
+        await refreshProjects();
+      });
     },
-    [lifecycle, saver, refreshProjects],
+    [lifecycle, saver, refreshProjects, serial],
   );
 
   /**

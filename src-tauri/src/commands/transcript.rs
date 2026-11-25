@@ -128,7 +128,8 @@ fn check_url(url: &str) -> Result<(), String> {
 }
 
 fn is_rate_limited(out: &std::process::Output) -> bool {
-    String::from_utf8_lossy(&out.stderr).contains("429")
+    let err = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    err.contains("http error 429") || err.contains("http 429") || err.contains("too many requests")
 }
 
 /// YouTube bazen HTTP 429 (istek sınırı) döner; kısa aralıklarla birkaç kez denenir.
@@ -165,11 +166,12 @@ async fn video_info(url: &str) -> Result<Value, String> {
         ]
     })
     .await?;
-    if !out.status.success() && is_rate_limited(&out) {
-        return Err(RATE_LIMIT_MSG.into());
-    }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
+        ytdlp::report_access_issue(&err);
+        if is_rate_limited(&out) {
+            return Err(RATE_LIMIT_MSG.into());
+        }
         return Err(format!("Video bilgisi alınamadı: {}", err.lines().last().unwrap_or("bilinmeyen hata")));
     }
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
@@ -256,12 +258,14 @@ pub async fn fetch_transcript(url: String, lang: String, auto: bool) -> Result<T
     }
     let _ = std::fs::remove_dir_all(&dir);
     let text = text.ok_or_else(|| {
+        let err = String::from_utf8_lossy(&out.stderr);
+        ytdlp::report_access_issue(&err);
         if is_rate_limited(&out) {
             return RATE_LIMIT_MSG.to_string();
         }
         format!(
             "Altyazı indirilemedi: {}",
-            String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")
+            err.lines().last().unwrap_or("")
         )
     })?;
     Ok(Transcript { lang, auto, text, title: None })
@@ -438,6 +442,11 @@ async fn fetch_default_inner(url: &str, dir: &std::path::Path) -> Result<Transcr
         }
     }
 
+    if files.is_empty() && is_rate_limited(&out) {
+        ytdlp::report_access_issue(&String::from_utf8_lossy(&out.stderr));
+        return Err(RATE_LIMIT_MSG.into());
+    }
+
     if files.is_empty() {
         // İngilizce/Türkçe yoksa videodaki herhangi bir altyazı (ek istek yalnızca bu durumda).
         let out2 = grab_subs(url, dir, "all").await?;
@@ -447,7 +456,9 @@ async fn fetch_default_inner(url: &str, dir: &std::path::Path) -> Result<Transcr
         meta.orig = meta.orig.or(m2.orig);
         files = read_sub_files(dir);
         if files.is_empty() {
-            let err = if is_rate_limited(&out2) || is_rate_limited(&out) {
+            ytdlp::report_access_issue(&String::from_utf8_lossy(&out.stderr));
+            ytdlp::report_access_issue(&String::from_utf8_lossy(&out2.stderr));
+            let err = if is_rate_limited(&out2) {
                 RATE_LIMIT_MSG.to_string()
             } else {
                 let last = String::from_utf8_lossy(&out2.stderr).lines().last().unwrap_or("").to_string();
@@ -511,10 +522,11 @@ pub async fn video_stream_url(url: String) -> Result<String, String> {
     ])
     .await?;
     if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        ytdlp::report_access_issue(&err);
         if is_rate_limited(&out) {
             return Err(RATE_LIMIT_MSG.into());
         }
-        let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("Video akışı alınamadı: {}", err.lines().last().unwrap_or("bilinmeyen hata")));
     }
     String::from_utf8_lossy(&out.stdout)

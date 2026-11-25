@@ -13,7 +13,7 @@ import { usePipeline } from "./hooks/usePipeline";
 import { useVideoStats } from "./hooks/useVideoStats";
 import { useProjectStore, type PipelineLifecycle } from "./hooks/useProjectStore";
 import { useSplitLayout } from "./hooks/useSplitLayout";
-import { api, type ProjectPatch } from "./lib/api";
+import { api, onYoutubeAccessIssue, type ProjectPatch } from "./lib/api";
 import { createAutosaver } from "./lib/autosave";
 import { exportDoc, type CopyMode } from "./lib/copyExport";
 import { fontCss } from "./lib/fonts";
@@ -29,6 +29,17 @@ import { videoIdOf } from "./lib/youtube";
 import { DEFAULT_SETTINGS } from "./lib/settingsDefaults";
 
 const DEFAULTS = DEFAULT_SETTINGS;
+const CLEANUP_SNOOZE_KEY = "sa.cleanupSnoozedUntil";
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function previousMonth(now: Date): number {
+  const cutoff = new Date(now);
+  cutoff.setDate(1);
+  cutoff.setMonth(cutoff.getMonth() - 1);
+  const lastDay = new Date(cutoff.getFullYear(), cutoff.getMonth() + 1, 0).getDate();
+  cutoff.setDate(Math.min(now.getDate(), lastDay));
+  return cutoff.getTime();
+}
 
 type Dialog =
   | { kind: "link" }
@@ -60,6 +71,11 @@ export default function App() {
   const getDocRef = useRef<() => any>(() => null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"ai" | "youtube">("ai");
+  const [youtubeIssue, setYoutubeIssue] = useState(false);
+  const [cleanupCutoff] = useState(() => previousMonth(new Date()));
+  const [cleanupDismissed, setCleanupDismissed] = useState(() => Number(localStorage.getItem(CLEANUP_SNOOZE_KEY)) > Date.now());
+  const [cleaning, setCleaning] = useState(false);
   const [openSignal, setOpenSignal] = useState(0);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [ready, setReady] = useState(false);
@@ -88,6 +104,12 @@ export default function App() {
   const { projects, project, projectRef, status, saver, mutate, updateProject, openProject, loadInitial, createProject, deleteById, editProject, clearAll } =
     useProjectStore({ patchSettings, lifecycle });
   const pipe = usePipeline({ projectRef, mutate, updateProject, settingsRef, toast, openSettings: () => setShowSettings(true) });
+  useEffect(() => {
+    const subscription = onYoutubeAccessIssue(() => setYoutubeIssue(true));
+    return () => { void subscription.then((unlisten) => unlisten()).catch(() => {}); };
+  }, []);
+
+  const oldProjects = cleanupDismissed || !ready ? [] : projects.filter((p) => p.createdAt > 0 && p.createdAt < cleanupCutoff);
   const videoStats = useVideoStats(projects, ready);
   // Eski sürümlerde bozuk kaydedilmiş başlıklar (�) videonun güncel başlığıyla bir kez onarılır.
   useEffect(() => {
@@ -239,6 +261,33 @@ export default function App() {
       if (wasOpen) setView("home");
     } catch (e) {
       toast(`Silinemedi: ${e}`, "error");
+    }
+  };
+
+  const cleanupProjects = async (confirm: boolean) => {
+    if (cleaning) return;
+    if (!confirm) {
+      localStorage.setItem(CLEANUP_SNOOZE_KEY, String(Date.now() + WEEK_MS));
+      setCleanupDismissed(true);
+      return;
+    }
+    setCleaning(true);
+    let removed = 0;
+    let failed = 0;
+    try {
+      for (const { id } of oldProjects) {
+        try {
+          await deleteById(id);
+          removed++;
+        } catch {
+          failed++;
+        }
+      }
+      if (removed) toast(`${removed} eski proje silindi`);
+      if (failed) toast(`${failed} proje silinemedi. Tekrar deneyebilirsin.`, "error");
+      else setCleanupDismissed(true);
+    } finally {
+      setCleaning(false);
     }
   };
 
@@ -467,6 +516,9 @@ export default function App() {
           onDelete={(id) => setDialog({ kind: "delete", id })}
           onSettings={patchSettings}
           focusSignal={openSignal}
+          cleanupCount={oldProjects.length}
+          cleaning={cleaning}
+          onCleanup={(confirm) => void cleanupProjects(confirm)}
         />
       )}
 
@@ -485,6 +537,8 @@ export default function App() {
 
       {showSettings && (
         <SettingsDialog
+          key={settingsSection}
+          initialSection={settingsSection}
           settings={settings}
           models={models}
           hasKey={hasKey}
@@ -495,7 +549,7 @@ export default function App() {
           onKeyChanged={setHasKey}
           onGroqKeyChanged={setHasGroqKey}
           onYoutubeKeyChanged={setHasYoutubeKey}
-          onClose={() => setShowSettings(false)}
+          onClose={() => { setShowSettings(false); setSettingsSection("ai"); }}
         />
       )}
       {pipe.subPick && (
@@ -544,6 +598,19 @@ export default function App() {
         />
       )}
 
+      {youtubeIssue && (
+        <ConfirmDialog
+          title="YouTube erişim uyarısı"
+          message="YouTube isteği reddetti veya geçici olarak sınırladı. Firefox’ta YouTube hesabına giriş yap, Ayarlar → YouTube → Çerez kaynağı altında Firefox’u seç ve işlemi yeniden dene. İstek sınırı sürüyorsa birkaç dakika bekle."
+          confirmLabel="YouTube ayarlarını aç"
+          onConfirm={() => {
+            setYoutubeIssue(false);
+            setSettingsSection("youtube");
+            setShowSettings(true);
+          }}
+          onCancel={() => setYoutubeIssue(false)}
+        />
+      )}
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={"toast " + t.kind}>{t.msg}</div>

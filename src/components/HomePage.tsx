@@ -7,12 +7,11 @@ import {
   formatDelta,
   formatDuration,
   projectStats,
-  moveStage,
   resolveStage,
   timeAgo,
   type ProjectStats,
 } from "../lib/home";
-import type { HomeSort, ProjectMeta, Settings, StageDef } from "../lib/types";
+import type { HomeSort, ProjectMeta, Settings } from "../lib/types";
 import { StagePanel } from "./StagePanel";
 
 interface Props {
@@ -32,6 +31,9 @@ interface Props {
   onSettings: (patch: Partial<Settings>) => void;
   /** Ctrl+K: ana sayfada arama kutusuna odaklanır. */
   focusSignal: number;
+  cleanupCount: number;
+  cleaning: boolean;
+  onCleanup: (confirm: boolean) => void;
 }
 
 const SORTS: { v: HomeSort; label: string }[] = [
@@ -115,181 +117,6 @@ function PopBox({ x, y, width, className, children }: { x: number; y: number; wi
       onMouseDown={(e) => e.stopPropagation()}
     >
       {children}
-    </div>
-  );
-}
-
-const STAGE_COLORS = ["#6c8cff", "#a78bfa", "#f5b84b", "#4fd1a5", "#f0883e", "#ef7a8c", "#5ec8e5", "#c792ea"];
-
-/** Kullanıcının panoya eklediği yeni aşama (kalıcı; Ayarlar > Ana sayfa'dan düzenlenir/silinir). */
-const newStage = (label: string, i: number) => ({ id: crypto.randomUUID().slice(0, 8), label, color: STAGE_COLORS[i % STAGE_COLORS.length] });
-
-/**
- * Sütun başlığı: sürüklenerek sıralanır; çift tıkla ya da ⋯ menüsünden yeniden adlandırılır,
- * renk değiştirilir veya silinir (içindeki projeler ilk aşamaya düşer).
- */
-function StageHeader({
-  stage,
-  count,
-  canDelete,
-  fallbackLabel,
-  onPatch,
-  onDelete,
-  onDragStart,
-  onDragEnd,
-}: {
-  stage: StageDef;
-  count: number;
-  canDelete: boolean;
-  fallbackLabel: string;
-  onPatch: (patch: Partial<StageDef>) => void;
-  onDelete: () => void;
-  onDragStart: (e: React.DragEvent) => void;
-  onDragEnd: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [confirmDel, setConfirmDel] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e: MouseEvent) => !menuRef.current?.contains(e.target as Node) && setMenu(null);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", key);
-    };
-  }, [menu]);
-
-  const finish = (val: string, save: boolean) => {
-    setEditing(false);
-    const label = val.trim();
-    if (save && label && label !== stage.label) onPatch({ label });
-  };
-
-  return (
-    <header
-      className="kcol-head"
-      draggable={!editing}
-      title={editing ? undefined : "Sürükleyerek sırala · çift tıkla adını değiştir"}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      onDoubleClick={() => setEditing(true)}
-    >
-      <i />
-      {editing ? (
-        <input
-          className="kcol-rename"
-          autoFocus
-          defaultValue={stage.label}
-          maxLength={40}
-          onFocus={(e) => e.currentTarget.select()}
-          onBlur={(e) => finish(e.currentTarget.value, true)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") finish("", false);
-          }}
-        />
-      ) : (
-        <span className="ellipsis">{stage.label}</span>
-      )}
-      <b className="tnum">{count}</b>
-      <button
-        className="kcol-menu-btn"
-        title="Aşama seçenekleri"
-        aria-label="Aşama seçenekleri"
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setConfirmDel(false);
-          setMenu(menu ? null : { x: Math.min(r.right - 200, window.innerWidth - 212), y: r.bottom + 6 });
-        }}
-      >
-        ⋯
-      </button>
-      {menu && (
-        <div className="menu kcol-menu" ref={menuRef} style={{ left: Math.max(8, menu.x), top: menu.y }}>
-          <button
-            onClick={() => {
-              setMenu(null);
-              setEditing(true);
-            }}
-          >
-            Yeniden adlandır
-          </button>
-          <div className="kcol-colors" role="group" aria-label="Renk">
-            {STAGE_COLORS.concat("#8a8fa3").map((c) => (
-              <button
-                key={c}
-                className={c.toLowerCase() === stage.color.toLowerCase() ? "on" : ""}
-                style={{ background: c }}
-                title={c}
-                aria-label={`Renk ${c}`}
-                onClick={() => onPatch({ color: c })}
-              />
-            ))}
-          </div>
-          <div className="menu-sep" />
-          {!canDelete ? (
-            <div className="menu-label muted">Son aşama silinemez</div>
-          ) : confirmDel ? (
-            <button
-              className="danger"
-              onClick={() => {
-                setMenu(null);
-                onDelete();
-              }}
-            >
-              Evet, sil{count ? ` (${count} proje “${fallbackLabel}” sütununa geçer)` : ""}
-            </button>
-          ) : (
-            <button className="danger" onClick={() => setConfirmDel(true)}>
-              Aşamayı sil…
-            </button>
-          )}
-        </div>
-      )}
-    </header>
-  );
-}
-
-/** Panonun sonunda "＋ Aşama ekle" sütunu: tıklayınca ad girilir. */
-function AddStageColumn({ onAdd }: { onAdd: (label: string) => void }) {
-  const [editing, setEditing] = useState(false);
-  const [val, setVal] = useState("");
-  const done = (save: boolean) => {
-    const label = val.trim();
-    if (save && label) onAdd(label);
-    setVal("");
-    setEditing(false);
-  };
-  if (!editing) {
-    return (
-      <div className="kcol-add">
-        <button onClick={() => setEditing(true)} title="Panoya yeni bir aşama sütunu ekle (Ayarlar > Ana sayfa'dan düzenlenebilir)">
-          ＋ Aşama ekle
-        </button>
-      </div>
-    );
-  }
-  return (
-    <div className="kcol-add editing">
-      <input
-        className="input"
-        autoFocus
-        placeholder="Aşama adı"
-        value={val}
-        maxLength={40}
-        onChange={(e) => setVal(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") done(true);
-          if (e.key === "Escape") done(false);
-        }}
-        onBlur={() => done(true)}
-      />
     </div>
   );
 }
@@ -435,7 +262,7 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
   );
 }
 
-export function HomePage({ projects, settings, runningId, queuedIds, videoStats, onOpen, onNewFromLink, onNewBlank, onEdit, onRename, onDelete, onSettings, focusSignal }: Props) {
+export function HomePage({ projects, settings, runningId, queuedIds, videoStats, onOpen, onNewFromLink, onNewBlank, onEdit, onRename, onDelete, onSettings, focusSignal, cleanupCount, cleaning, onCleanup }: Props) {
   useTick(30000);
   const { stats, progress, lastUpdated, failed, error, refresh, cacheLoaded } = videoStats;
   const [query, setQuery] = useState("");
@@ -443,9 +270,6 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
   const [showArchive, setShowArchive] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropCol, setDropCol] = useState<string | null>(null);
-  // Sütun (aşama) sürükleme: başlıktan tutulur; bırakılacak yer seçili sütunun önü ya da arkasıdır.
-  const [colDrag, setColDrag] = useState<string | null>(null);
-  const [colTarget, setColTarget] = useState<{ id: string; after: boolean } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const stages = settings.stages;
   const sort: HomeSort = settings.homeSort === "stage" ? "updated" : settings.homeSort;
@@ -485,32 +309,8 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
     }
   };
 
-  const endColDrag = () => {
-    setColDrag(null);
-    setColTarget(null);
-  };
-  const dropColumn = () => {
-    const from = colDrag;
-    const t = colTarget;
-    endColDrag();
-    if (!from || !t) return;
-    const i = stages.findIndex((s) => s.id === t.id);
-    const before = t.after ? stages[i + 1]?.id ?? null : t.id;
-    const next = moveStage(stages, from, before);
-    if (next !== stages) onSettings({ stages: next });
-  };
-
   const colProps = (col: string) => ({
     onDragOver: (e: React.DragEvent) => {
-      if (colDrag) {
-        if (col === ARCHIVE) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        const r = e.currentTarget.getBoundingClientRect();
-        const after = e.clientX > r.left + r.width / 2;
-        if (colTarget?.id !== col || colTarget.after !== after) setColTarget({ id: col, after });
-        return;
-      }
       if (!dragId) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
@@ -521,7 +321,6 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
     },
     onDrop: (e: React.DragEvent) => {
       e.preventDefault();
-      if (colDrag) return dropColumn();
       drop(col);
     },
   });
@@ -651,9 +450,21 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
         </div>
         <span className="spacer" />
         <span className="home-status muted">{status}</span>
-        <button className={"icon-btn home-refresh" + (pending ? " spin" : "")} disabled={pending} onClick={() => void refresh()} title="İzlenme sayılarını yenile" aria-label="Yenile">
-          <Icon d={I.refresh} size={16} />
-        </button>
+        <div className="home-refresh-anchor">
+          <button className={"icon-btn home-refresh" + (pending ? " spin" : "")} disabled={pending} onClick={() => void refresh()} title="İzlenme sayılarını yenile" aria-label="Yenile">
+            <Icon d={I.refresh} size={16} />
+          </button>
+          {cleanupCount > 0 && (
+            <aside className="home-cleanup" role="dialog" aria-labelledby="home-cleanup-title" aria-describedby="home-cleanup-description">
+              <strong id="home-cleanup-title">1 aydan eski projeler silinsin mi?</strong>
+              <p id="home-cleanup-description" className="muted">{cleanupCount} proje ve ilişkili dosyaları kalıcı olarak silinecek.</p>
+              <div className="row">
+                <button className="btn small" disabled={cleaning} onClick={() => onCleanup(false)}>Hayır, 1 hafta sonra sor</button>
+                <button className="btn small danger-fill" disabled={cleaning} onClick={() => onCleanup(true)}>{cleaning ? "Siliniyor…" : "Evet, sil"}</button>
+              </div>
+            </aside>
+          )}
+        </div>
         {archivedTotal > 0 && (
           <button className={"btn home-arch" + (showArchive ? " on" : "")} onClick={() => setShowArchive(!showArchive)} title="Arşiv sütununu göster/gizle">
             <Icon d={I.archive} size={14} /> Arşiv <span className="tnum muted">{archivedTotal}</span>
@@ -662,35 +473,21 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
         <button className="btn primary" onClick={onNewFromLink}>＋ Linkten başlat</button>
       </div>
 
-      <div className={"board" + (dragId ? " is-dragging" : "")}>
+      <div className={"board" + (dragId ? " is-dragging" : "")} inert={cleaning}>
         {stages.map((s) => {
           const col = columns.get(s.id) ?? [];
           return (
             <section
               key={s.id}
-              className={
-                "kcol" +
-                (dropCol === s.id ? " drop" : "") +
-                (colDrag === s.id ? " col-dragging" : "") +
-                (colTarget?.id === s.id && colDrag !== s.id ? (colTarget.after ? " col-after" : " col-before") : "")
-              }
+              className={"kcol" + (dropCol === s.id ? " drop" : "")}
               style={{ "--c": s.color } as CSSProperties}
               {...colProps(s.id)}
             >
-              <StageHeader
-                stage={s}
-                count={col.length}
-                canDelete={stages.length > 1}
-                fallbackLabel={(stages[0]?.id === s.id ? stages[1] : stages[0])?.label ?? ""}
-                onPatch={(patch) => onSettings({ stages: stages.map((x) => (x.id === s.id ? { ...x, ...patch } : x)) })}
-                onDelete={() => onSettings({ stages: stages.filter((x) => x.id !== s.id) })}
-                onDragStart={(e) => {
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", s.id);
-                  setColDrag(s.id);
-                }}
-                onDragEnd={endColDrag}
-              />
+              <header className="kcol-head">
+                <i />
+                <span className="ellipsis">{s.label}</span>
+                <b className="tnum">{col.length}</b>
+              </header>
               <div className="kcol-body">
                 {col.map(card)}
                 {col.length === 0 && <div className="kcol-empty">{dragId ? "Buraya bırak" : query ? "Eşleşen yok" : "Boş"}</div>}
@@ -698,7 +495,6 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
             </section>
           );
         })}
-        {!dragId && !colDrag && <AddStageColumn onAdd={(label) => onSettings({ stages: [...stages, newStage(label, stages.length)] })} />}
         {(showArchive || dragId) && archivedTotal + (dragId ? 1 : 0) > 0 && (
           <section className={"kcol archive" + (dropCol === ARCHIVE ? " drop" : "")} style={{ "--c": "#6b7085" } as CSSProperties} {...colProps(ARCHIVE)}>
             <header className="kcol-head">

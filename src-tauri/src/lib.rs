@@ -22,7 +22,6 @@ pub fn run() {
             let _ = ytdlp::APP.set(app.handle().clone());
             let appdata = app.path().data_dir().map_err(|e| e.to_string())?;
             let root = store::pick_root(appdata);
-            store::migrate_from_exe_dir(&root);
             store::init(root);
             // Ana pencere koddan kurulur: gömülü YouTube videosunun açmak istediği yeni pencereler
             // (başlık, logo, "YouTube'da izle") uygulama içinde engellenmek yerine tarayıcıda açılır.

@@ -296,6 +296,7 @@ const PRINT_TPL: &str = "%(.{id,title,channel,uploader,view_count,like_count,com
 async fn ytdlp_group(ids: Vec<String>) -> (Vec<VideoStat>, Option<String>) {
     let mut args: Vec<String> = [
         "--skip-download",
+        "--ignore-no-formats-error",
         "--no-playlist",
         "--ignore-errors",
         "--no-warnings",
@@ -385,18 +386,18 @@ pub async fn refresh_video_stats(urls: Vec<String>) -> Result<Vec<VideoStat>, St
     let mut out: Vec<VideoStat> = vec![];
     match mode.as_str() {
         "api" => {
-            let key = key.ok_or("YouTube API anahtarı girilmedi (Ayarlar → Ana sayfa)")?;
+            let key = key.ok_or("YouTube API anahtarı girilmedi (Ayarlar → YouTube)")?;
             fetch_api(&ids, &key, &mut out).await?;
         }
-        "auto" => {
+        "auto" | "" => {
             let first = fetch_ytdlp(&ids, &mut out).await;
             let missing: Vec<String> = ids.iter().filter(|id| !out.iter().any(|s| &s.id == *id)).cloned().collect();
             match (&key, missing.is_empty()) {
                 (Some(k), false) => fetch_api(&missing, k, &mut out).await?,
-                _ => first?,
+                _ => first.inspect_err(|e| ytdlp::report_access_issue(e))?,
             }
         }
-        _ => fetch_ytdlp(&ids, &mut out).await?,
+        _ => fetch_ytdlp(&ids, &mut out).await.inspect_err(|e| ytdlp::report_access_issue(e))?,
     }
     Ok(out)
 }

@@ -12,6 +12,19 @@ pub fn status(msg: &str) {
     }
 }
 
+/// Başarısız YouTube işlemlerinde oturum veya istek sınırı uyarısını açar.
+pub fn report_access_issue(stderr: &str) {
+    let error = stderr.to_ascii_lowercase();
+    let blocked = ["http error 403", "http error 429", "http 403", "http 429", "sign in to confirm", "too many requests"]
+        .iter()
+        .any(|pattern| error.contains(pattern));
+    if blocked {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("youtube-access-issue", ());
+        }
+    }
+}
+
 // yt-dlp exe'nin içine gömülür; ilk kullanımda veri klasörüne açılır (tek dosyalık taşınabilir exe).
 static YTDLP: &[u8] = include_bytes!("../binaries/yt-dlp-x86_64-pc-windows-msvc.exe");
 

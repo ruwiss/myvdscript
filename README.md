@@ -17,4 +17,4 @@ Sağ panelde "＋ Ses / video" ile bilgisayardan bir dosya seç; Groq Whisper (`
 
 ## Taşınabilir exe
 `npm run tauri build -- --no-bundle` → `src-tauri/target/release/script-atolyesi.exe`.
-Veriler (ayarlar, projeler, resimler) exe'nin konumundan bağımsız olarak her zaman `%APPDATA%\ScriptAtolyesi` altında tutulur; eski sürümlerin exe yanındaki `ScriptAtolyesi/` klasörü ilk açılışta bir kez buraya taşınır. API anahtarı Windows Kimlik Bilgisi Yöneticisi'nde tutulur.
+Veriler (ayarlar, projeler, resimler) exe'nin konumundan bağımsız olarak her zaman `%APPDATA%\ScriptAtolyesi` altında tutulur. Bu konumda kayıtlı proje yoksa uygulama boş bir proje listesiyle açılır. API anahtarı Windows Kimlik Bilgisi Yöneticisi'nde tutulur.

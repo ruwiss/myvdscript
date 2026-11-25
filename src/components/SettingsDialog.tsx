@@ -10,6 +10,7 @@ import type { Settings, StageDef, StatsSource, SttEngine, VoiceKeyAction } from 
 
 interface Props {
   settings: Settings;
+  initialSection?: Section;
   models: string[];
   hasKey: boolean;
   hasGroqKey: boolean;
@@ -22,13 +23,14 @@ interface Props {
   onClose: () => void;
 }
 
-type Section = "ai" | "speech" | "voice" | "home" | "prompts" | "look";
+type Section = "ai" | "speech" | "youtube" | "voice" | "home" | "prompts" | "look";
 type Msg = { text: string; err?: boolean } | null;
 
 // ---- İkonlar (tek renk, çizgi) ----
 const PATHS: Record<string, string> = {
   ai: "M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z",
   speech: "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
+  youtube: "M4 6h16v12H4zM10 9l5 3-5 3z",
   voice: "M3 12h2M7 8v8M11 5v14M15 9v6M19 7v10M21 12h0",
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
   prompts: "M4 5h16M4 10h10M4 15h16M4 20h7",
@@ -51,9 +53,10 @@ function Ico({ n, size = 16 }: { n: keyof typeof PATHS; size?: number }) {
 
 const SECTIONS: { id: Section; label: string; hint: string; keywords: string }[] = [
   { id: "ai", label: "Yapay zekâ", hint: "Bağlantı ve modeller", keywords: "api adres anahtar key model sıcaklık temperature parça chunk openai openrouter deepseek ollama sağlayıcı bağlantı" },
-  { id: "speech", label: "Ses ve YouTube", hint: "Whisper (Groq / yerel), çerezler", keywords: "groq whisper yerel local model indir ses konuşma dil stt youtube çerez cookie firefox 429" },
+  { id: "speech", label: "Yazıya çevirme", hint: "Motor ve konuşma dili", keywords: "groq whisper yerel local model ses stt" },
+  { id: "youtube", label: "YouTube", hint: "Oturum ve video istatistikleri", keywords: "altyazı çerez cookie firefox 403 429 izlenme yt-dlp api anahtar" },
   { id: "voice", label: "Ses kaydı", hint: "Mikrofon, dil, parçalar", keywords: "ses kayıt mikrofon kayıt parça dil gürültü yankı kazanç geri sayım boşluk seslendirme voice" },
-  { id: "home", label: "Ana sayfa", hint: "Aşamalar, video verisi", keywords: "ana sayfa aşama kontrol listesi izlenme yt-dlp youtube api anahtar pano kart otomatik" },
+  { id: "home", label: "Ana sayfa", hint: "Pano ve proje aşamaları", keywords: "ana sayfa aşama kontrol listesi pano kart otomatik" },
   { id: "prompts", label: "İstemler", hint: "Yazım stili ve AI talimatları", keywords: "istem prompt talimat sistem açıklama insight stil script dosya örnek txt md" },
   { id: "look", label: "Görünüm", hint: "Yazı tipi ve düzen", keywords: "yazı tipi font boyut satır aralığı genişlik oran renk segment görünüm" },
 ];
@@ -586,8 +589,8 @@ function ChecklistEditor({ items, onChange }: { items: string[]; onChange: (v: s
   );
 }
 
-export function SettingsDialog({ settings: s, models, hasKey, hasGroqKey, hasYoutubeKey, onChange, onModels, onKeyChanged, onGroqKeyChanged, onYoutubeKeyChanged, onClose }: Props) {
-  const [section, setSection] = useState<Section>("ai");
+export function SettingsDialog({ settings: s, initialSection = "ai", models, hasKey, hasGroqKey, hasYoutubeKey, onChange, onModels, onKeyChanged, onGroqKeyChanged, onYoutubeKeyChanged, onClose }: Props) {
+  const [section, setSection] = useState<Section>(initialSection);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
@@ -748,7 +751,8 @@ export function SettingsDialog({ settings: s, models, hasKey, hasGroqKey, hasYou
     ai: aiReady ? "ok" : "warn",
     speech: speechReady ? "ok" : s.sttEngine === "local" ? "warn" : null,
     voice: null,
-    home: s.statsSource === "api" && !hasYoutubeKey ? "warn" : null,
+    home: null,
+    youtube: s.statsSource === "api" && !hasYoutubeKey ? "warn" : null,
     prompts: s.systemPrompt !== DEFAULT_SETTINGS.systemPrompt || s.insightPrompt !== DEFAULT_SETTINGS.insightPrompt ? "warn" : null,
     look: null,
   };
@@ -756,7 +760,8 @@ export function SettingsDialog({ settings: s, models, hasKey, hasGroqKey, hasYou
     ai: aiReady ? "Hazır" : !hasKey ? "API anahtarı girilmedi" : "Model seçilmedi",
     speech: s.sttEngine === "local" ? (speechReady ? "Yerel Whisper hazır" : "Yerel model indirilmedi") : hasGroqKey ? "Groq anahtarı kayıtlı" : "Groq anahtarı yok",
     voice: "",
-    home: s.statsSource === "api" && !hasYoutubeKey ? "API modu için YouTube anahtarı gerekli" : "",
+    home: "",
+    youtube: s.statsSource === "api" && !hasYoutubeKey ? "API modu için YouTube anahtarı gerekli" : "",
     prompts: navState.prompts ? "Özelleştirilmiş istem var" : "",
     look: "",
   };
@@ -835,14 +840,19 @@ export function SettingsDialog({ settings: s, models, hasKey, hasGroqKey, hasYou
             <input className="input s-narrow" spellCheck={false} value={s.sttLanguage} onChange={(e) => onChange({ sttLanguage: e.target.value.trim() })} placeholder="otomatik" />
           </Row>
         </Card>
-        {s.sttEngine === "local" && <LocalWhisper s={s} onChange={onChange} />}
-        <Card title="Groq Whisper" hint={s.sttEngine === "groq" ? "Şu an kullanılan motor." : "Groq'a geri dönmek isterseniz anahtar burada saklanır."}>
-          <Row label="Groq API anahtarı" aside={hasGroqKey && <span className="s-pill ok">kayıtlı</span>} desc="console.groq.com üzerinden ücretsiz alınabilir." wide>
-            <KeyInput saved={hasGroqKey} placeholder="gsk_…" onSave={saveGroqKey} />
-          </Row>
-          <Status msg={groqMsg} />
-        </Card>
-        <Card title="YouTube" hint="YouTube 'istek sınırı' (HTTP 429) hatası verirse, giriş yaptığınız tarayıcının çerezleri kullanılabilir. Tarayıcıyı kapatmanız gerekmez.">
+        {s.sttEngine === "local" ? <LocalWhisper s={s} onChange={onChange} /> : (
+          <Card title="Groq bağlantısı">
+            <Row label="Groq API anahtarı" aside={hasGroqKey && <span className="s-pill ok">kayıtlı</span>} desc="console.groq.com üzerinden ücretsiz alınabilir." wide>
+              <KeyInput saved={hasGroqKey} placeholder="gsk_…" onSave={saveGroqKey} />
+            </Row>
+            <Status msg={groqMsg} />
+          </Card>
+        )}
+      </>
+    ),
+    youtube: (
+      <>
+        <Card title="YouTube oturumu" hint="Oturum hatası alırsanız Firefox’ta YouTube hesabınıza giriş yapın, aşağıdan Firefox’u seçin ve işlemi yeniden deneyin. İstek sınırı sürüyorsa birkaç dakika bekleyin.">
           <Row label="Çerez kaynağı" desc="Firefox'ta YouTube'a giriş yapmış olmanız gerekir.">
             <Segmented
               value={s.cookiesBrowser === "firefox" ? "firefox" : "none"}
@@ -852,6 +862,28 @@ export function SettingsDialog({ settings: s, models, hasKey, hasGroqKey, hasYou
               ]}
               onChange={(v) => onChange({ cookiesBrowser: v === "firefox" ? "firefox" : "" })}
             />
+          </Row>
+        </Card>
+        <Card title="Video verisi" hint="Ana sayfadaki izlenme, süre ve yükleme tarihi her açılışta güncellenir.">
+          <Row label="Veri kaynağı" desc="Otomatik mod önce yt-dlp’yi kullanır. Eksik videolar, kayıtlı bir anahtar varsa YouTube API üzerinden sorgulanır." wide>
+            <Segmented<StatsSource>
+              value={s.statsSource}
+              options={[
+                { v: "ytdlp", label: "yt-dlp" },
+                { v: "api", label: "YouTube API" },
+                { v: "auto", label: "Otomatik" },
+              ]}
+              onChange={(v) => onChange({ statsSource: v })}
+            />
+          </Row>
+          <Row label="YouTube API anahtarı" desc="Google Cloud'da YouTube Data API v3'ü etkinleştirip anahtar oluşturun. Windows Kimlik Bilgisi Yöneticisi'nde saklanır." aside={hasYoutubeKey && <span className="s-pill ok">kayıtlı</span>} wide>
+            <KeyInput saved={hasYoutubeKey} placeholder="AIza…" onSave={saveYoutubeKey} />
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="btn small" disabled={!hasYoutubeKey || ytBusy} onClick={testYoutubeKey}>
+                <Ico n="refresh" size={12} /> {ytBusy ? "Sınanıyor…" : "Bağlantıyı test et"}
+              </button>
+              <Status msg={ytMsg} />
+            </div>
           </Row>
         </Card>
       </>
@@ -886,7 +918,7 @@ export function SettingsDialog({ settings: s, models, hasKey, hasGroqKey, hasYou
           </Row>
           {range("voiceGapMs", "Parçalar arası boşluk", 0, 2000, 50, (v) => `${(v / 1000).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} sn`, "Tümü art arda çalınırken, tek dosyada birleştirilirken ve zamanlı metne aktarılırken parçaların arasına konan sessizlik.")}
         </Card>
-        <Card title="Yazıya çevirme" hint={(s.sttEngine === "local" ? "Yerel Whisper" : "Groq Whisper") + " kullanılır (motor 'Ses ve YouTube' bölümünden seçilir). Parçalar tek tek değil, birleştirilip toplu gönderilir."}>
+        <Card title="Yazıya çevirme" hint={(s.sttEngine === "local" ? "Yerel Whisper" : "Groq Whisper") + " kullanılır (motor 'Yazıya çevirme' bölümünden seçilir). Parçalar tek tek değil, birleştirilip toplu gönderilir."}>
           <Row label="Kayıt dili" desc="Konuştuğunuz dil. Doğru dil seçmek tanımayı belirgin biçimde iyileştirir.">
             <select className="input s-narrow" value={VOICE_LANGS.some((l) => l.v === s.voiceLanguage) ? s.voiceLanguage : "__custom"} onChange={(e) => e.target.value !== "__custom" && onChange({ voiceLanguage: e.target.value })}>
               {VOICE_LANGS.map((l) => (
@@ -908,28 +940,6 @@ export function SettingsDialog({ settings: s, models, hasKey, hasGroqKey, hasYou
     ),
     home: (
       <>
-        <Card title="Video verisi" hint="Ana sayfadaki izlenme, süre ve yükleme tarihi her açılışta güncellenir.">
-          <Row label="Veri kaynağı" desc="yt-dlp anahtar gerektirmez; API daha hızlıdır ve engellenmez. Otomatik: önce yt-dlp, alınamayanlar için API." wide>
-            <Segmented<StatsSource>
-              value={s.statsSource}
-              options={[
-                { v: "ytdlp", label: "yt-dlp" },
-                { v: "api", label: "YouTube API" },
-                { v: "auto", label: "Otomatik" },
-              ]}
-              onChange={(v) => onChange({ statsSource: v })}
-            />
-          </Row>
-          <Row label="YouTube API anahtarı" desc="Google Cloud'da YouTube Data API v3'ü etkinleştirip anahtar oluşturun. Windows Kimlik Bilgisi Yöneticisi'nde saklanır." aside={hasYoutubeKey && <span className="s-pill ok">kayıtlı</span>} wide>
-            <KeyInput saved={hasYoutubeKey} placeholder="AIza…" onSave={saveYoutubeKey} />
-            <div className="row" style={{ marginTop: 8 }}>
-              <button className="btn small" disabled={!hasYoutubeKey || ytBusy} onClick={testYoutubeKey}>
-                <Ico n="refresh" size={12} /> {ytBusy ? "Sınanıyor…" : "Bağlantıyı test et"}
-              </button>
-              <Status msg={ytMsg} />
-            </div>
-          </Row>
-        </Card>
         <Card title="Aşamalar" hint="Projelerin ana aşamaları. Otomatik aşama ve tahmin kuralları ilk dört varsayılan aşamanın kimliklerini kullanır (Fikir, Altyazı alındı, İşlendi, Script yazılıyor); bunları silerseniz ilgili geçiş çalışmaz.">
           <StageEditor stages={s.stages} onChange={(stages) => onChange({ stages })} />
           <Row label="Otomatik aşama" desc="Altyazı alınınca “Altyazı alındı”, işleme bitince “İşlendi” olur. Yalnızca ileri taşır; elle seçtiğiniz daha ileri aşamaya dokunmaz.">
