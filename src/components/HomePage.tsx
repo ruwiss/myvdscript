@@ -196,10 +196,16 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
           ) : (
             <span className="ellipsis" title={statsLabel}>{channel || (ps.videos.length ? "İstatistik yok" : "Senaryo")}</span>
           )}
+          {ps.delta != null && (
+            <span className="kdelta" title="Son ölçümden beri yeni görüntüleme">
+              <Icon d={I.up} size={11} />
+              {formatDelta(ps.delta).slice(1)}
+            </span>
+          )}
         </div>
 
         <div className="kfoot">
-          <button className={"kcheck" + (allDone ? " done" : "")} title="Kontrol listesi ve not" aria-label={meta.checkTotal ? `Kontrol listesi ve not, ${meta.checkDone}/${meta.checkTotal}` : "Liste ekle"} onClick={(e) => onPanel(...at(e))}>
+          <button className={"kcheck" + (allDone ? " done" : "") + (meta.checkTotal ? "" : " empty")} title="Kontrol listesi ve not" aria-label={meta.checkTotal ? `Kontrol listesi ve not, ${meta.checkDone}/${meta.checkTotal}` : "Liste ekle"} onClick={(e) => onPanel(...at(e))}>
             <Icon d={I.check} size={12} />
             {meta.checkTotal > 0 && <span className="tnum">{meta.checkDone}/{meta.checkTotal}</span>}
           </button>
@@ -208,30 +214,24 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
               <Icon d={I.note} size={12} />
             </button>
           )}
-          {ps.delta != null && (
-            <span className="kdelta" title="Son ölçümden beri yeni görüntüleme">
-              <Icon d={I.up} size={11} />
-              {formatDelta(ps.delta).slice(1)}
-            </span>
-          )}
+          <div className="ktools">
+            <button
+              className={"ktool" + (meta.pinned ? " on" : "")}
+              title={meta.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}
+              aria-label="Sabitle"
+              aria-pressed={meta.pinned}
+              onClick={(e) => {
+                e.stopPropagation();
+                onPin();
+              }}
+            >
+              <Icon d={I.pin} size={13} fill={meta.pinned ? "currentColor" : "none"} />
+            </button>
+            <button className="ktool" title="Menü" aria-label="Menü" onClick={(e) => onMenu(...at(e))}>
+              <Icon d={I.more} size={14} />
+            </button>
+          </div>
         </div>
-      </div>
-      <div className="ktools">
-        <button
-          className={"ktool" + (meta.pinned ? " on" : "")}
-          title={meta.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}
-          aria-label="Sabitle"
-          aria-pressed={meta.pinned}
-          onClick={(e) => {
-            e.stopPropagation();
-            onPin();
-          }}
-        >
-          <Icon d={I.pin} fill={meta.pinned ? "currentColor" : "none"} />
-        </button>
-        <button className="ktool" title="Menü" aria-label="Menü" onClick={(e) => onMenu(...at(e))}>
-          <Icon d={I.more} size={15} />
-        </button>
       </div>
     </article>
   );
