@@ -53,6 +53,7 @@ export const DEFAULT_SETTINGS: Settings = {
   stages: DEFAULT_STAGES,
   defaultChecklist: ["Kaynakları izle", "Taslak yaz", "Gözden geçir", "Çekim", "Thumbnail", "Yükle"],
   autoStage: true,
+  autoClarify: true,
   statsSource: "auto",
   homeSort: "updated",
   voiceDeviceId: "",

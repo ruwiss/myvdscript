@@ -1222,6 +1222,9 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
         </Card>
         <Card title="Metin işleme" hint="Altyazıyı konu konu düzenleyip Türkçe anlatıma çeviren ana talimat. Zaman işareti kuralı her parçaya ayrıca eklenir.">
           {promptBox("systemPrompt", 14)}
+          <Row label="Otomatik anlaşılır sürüm" desc="AI metni gelince, konuyu bilmeyen biri için sadeleştirilmiş hali de “Anlaşılır · …” sekmesine otomatik üretilir. Mevcut metin değişmez.">
+            <Segmented value={s.autoClarify ? "on" : "off"} options={[{ v: "on", label: "Açık" }, { v: "off", label: "Kapalı" }]} onChange={(v) => onChange({ autoClarify: v === "on" })} />
+          </Row>
         </Card>
         <Card title="Seçim açıklaması" hint="Kaynak metinden seçilen ifadeyi açıklayan talimat.">
           {promptBox("insightPrompt", 6)}

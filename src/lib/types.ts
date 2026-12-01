@@ -94,6 +94,8 @@ export interface Source {
   chat?: ChatMessage[];
   /** Video bölüm başlıklarının Türkçe çevirisi (src: çevrilen özgün başlıklar). */
   chaptersTr?: { src: string[]; tr: string[] };
+  /** "Daha anlaşılır" kopyası ise kaynağının kimliği (aynı videoyu taşır; ana sayfada ayrı video sayılmaz). */
+  clarifiedFrom?: string;
 }
 
 /** Ses kaydının kelimesi: zamanlar kaydın başına göre (sn). */
@@ -269,6 +271,8 @@ export interface Settings {
   stages: StageDef[];
   defaultChecklist: string[];
   autoStage: boolean;
+  /** AI metni gelince otomatik olarak "Anlaşılır" kaynak sekmesi de üretilsin. */
+  autoClarify: boolean;
   statsSource: StatsSource;
   homeSort: HomeSort;
   /** Ses kaydı: mikrofon (boş = sistem varsayılanı) ve tarayıcı ses işleme seçenekleri. */

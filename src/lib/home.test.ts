@@ -85,6 +85,17 @@ describe("izlenme farkı", () => {
     expect(ps.totalViews).toBe(150);
     expect(projectStats(m, {}).totalViews).toBeNull();
   });
+  it("aynı video (anlaşılır kopyası) bir kez sayılır", () => {
+    const m = meta({
+      sources: [
+        { url: "https://youtu.be/abcdefghijk", title: "" },
+        { url: "https://www.youtube.com/watch?v=abcdefghijk", title: "Anlaşılır · x" },
+      ],
+    });
+    const ps = projectStats(m, { abcdefghijk: stat("abcdefghijk", 100) });
+    expect(ps.videos).toHaveLength(1);
+    expect(ps.totalViews).toBe(100);
+  });
 });
 
 describe("aşama", () => {

@@ -1,6 +1,6 @@
 [package]
 name = "script-atolyesi"
-version = "0.2.0"
+version = "0.2.1"
 description = "YouTube script yazım aracı"
 edition = "2021"
 

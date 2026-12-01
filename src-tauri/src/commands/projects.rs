@@ -47,6 +47,8 @@ fn meta_of(v: &Value) -> Value {
         .map(|a| {
             a.iter()
                 .filter(|s| s["url"].as_str().map(|u| !u.trim().is_empty()).unwrap_or(false))
+                // "Anlaşılır" kopyaları aynı videoyu taşır; ana sayfada ayrı video sayılmaz.
+                .filter(|s| s["clarifiedFrom"].as_str().map(|v| v.is_empty()).unwrap_or(true))
                 .map(|s| json!({ "url": s["url"], "title": s.get("title").cloned().unwrap_or(json!("")) }))
                 .collect()
         })

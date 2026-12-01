@@ -482,7 +482,7 @@ export default function App() {
             <>
               <div className="split-mid" style={{ width: `${M * 100}%` }}>
                 <VideoPanel
-                  key={source.id}
+                  key={videoIdOf(source.url) ?? source.id}
                   url={source.url}
                   title={source.title.trim() || project.title}
                   marks={videoMarks}

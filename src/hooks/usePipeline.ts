@@ -17,7 +17,7 @@ import {
   withPastedText,
 } from "../lib/sources";
 import { aiNotReadyMsg, aiReady, mainModel } from "../lib/ai";
-import type { Project, ProcState, Segment, Settings } from "../lib/types";
+import type { Project, ProcState, Segment, Settings, Source } from "../lib/types";
 
 export const IDLE: ProcState = { running: false, phase: null, progress: null, error: null, live: null, sourceId: null, projectId: null, resumable: false };
 
@@ -76,6 +76,8 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   const resumeRef = useRef<Resumable | null>(null);
   /** İptal edilemeyen bekleyen işlemler (altyazı çekme/liste) için jeton: değişirse sonuç yok sayılır. */
   const opRef = useRef(0);
+  /** run'ın, işleme bitince otomatik "Anlaşılır" sekmesini başlatmak için çağırdığı işlev (döngüsel bağımlılık). */
+  const clarifyRef = useRef<(pid: string, sourceId: string, activate: boolean) => Promise<boolean>>(async () => false);
 
   const setQ = (q: QueuedJob[]) => {
     queueRef.current = q;
@@ -142,13 +144,14 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         }
       }
       resumeRef.current = null;
+      const kind = o.kind ?? o.resume?.state.kind;
       setProc({ running: true, phase: "ai", progress: { done: 0, total: 1 }, error: null, live: [], sourceId, projectId: pid, resumable: false });
       const pipeline = processTranscript(
         text,
         s,
         (segs: Segment[]) => setProc((p) => ({ ...p, live: segs })),
         (progress) => setProc((p) => ({ ...p, progress })),
-        { resume: o.resume?.state, kind: o.kind },
+        { resume: o.resume?.state, kind },
       );
       runRef.current = pipeline;
       let historyPushed = o.resume?.historyPushed ?? false;
@@ -157,6 +160,8 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (sourceGone(pid, sourceId)) return setProc(IDLE);
         await updateProject(pid, (p) => patchSource(p, sourceId, (src) => applyProcessed(src, segs, o.label, Date.now(), historyPushed)));
         bumpStage(pid, "processed");
+        // Yeni AI metni geldiyse "Anlaşılır" sekmesi de (ayar açıksa) hemen ardından üretilir.
+        if (kind !== "clarify" && segs.length && settingsRef.current.autoClarify && (await clarifyRef.current(pid, sourceId, false))) return;
         setProc(IDLE);
       } catch (e: any) {
         if (sourceGone(pid, sourceId)) return setProc(IDLE);
@@ -263,9 +268,52 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   }, [projectRef, runActive, fetchForSource]);
 
   /**
-   * "Daha anlaşılır hale getir": etkin kaynağın işlenmiş metnini, konuyu bilmeyen biri için sadeleştirir.
-   * Mevcut metne dokunmaz; sonuç, aynı video/altyazıyı taşıyan yeni bir kaynak sekmesine yazılır.
+   * "Daha anlaşılır hale getir": kaynağın işlenmiş metnini, konuyu bilmeyen biri için sadeleştirir.
+   * Mevcut metne dokunmaz; sonuç, aynı videoyu taşıyan "Anlaşılır · …" sekmesine yazılır. Bu kaynak için
+   * böyle bir sekme varsa o kullanılır (önceki sürümü geçmişe girer), yoksa yeni sekme açılır.
+   * `activate`: sekmeye geçilsin mi (otomatik çalışmada kullanıcının sekmesi değişmez).
+   * Başlatılamazsa (kaynak/metin yok) false döner.
    */
+  const clarifySource = useCallback(
+    async (pid: string, sourceId: string, activate: boolean): Promise<boolean> => {
+      let target: string | null = null;
+      let md = "";
+      await updateProject(pid, (p) => {
+        const src = p.sources.find((s) => s.id === sourceId);
+        if (!src?.segments.length) return p;
+        md = segmentsToMarkdown(src.segments);
+        // Anlaşılır sekmesinin kendisi yeniden sadeleştiriliyorsa sonuç yine kendisine yazılır.
+        const existing = src.clarifiedFrom ? src : p.sources.find((s) => s.clarifiedFrom === src.id);
+        if (existing) {
+          target = existing.id;
+          const q = patchSource(p, existing.id, (s) => ({
+            ...s,
+            url: src.url,
+            transcriptRaw: src.transcriptRaw,
+            chaptersTr: s.chaptersTr ?? src.chaptersTr,
+          }));
+          return activate ? { ...q, activeSourceId: existing.id } : q;
+        }
+        const base = sourceLabel(src, p.sources.indexOf(src));
+        const next: Source = {
+          ...makeSource(src.url, CLARIFIED_PREFIX + base),
+          transcriptRaw: src.transcriptRaw,
+          chaptersTr: src.chaptersTr,
+          clarifiedFrom: src.id,
+        };
+        target = next.id;
+        const q = addSource(p, next);
+        return activate ? q : { ...q, activeSourceId: p.activeSourceId };
+      });
+      if (!target) return false;
+      await run(pid, target, md, { label: "Daha anlaşılır", kind: "clarify" });
+      return true;
+    },
+    [updateProject, run],
+  );
+  clarifyRef.current = clarifySource;
+
+  /** Menüden: etkin kaynağı daha anlaşılır hale getirir ve "Anlaşılır" sekmesine geçer. */
   const clarify = useCallback(() => {
     const p = projectRef.current;
     if (!p || procRef.current.running) return;
@@ -277,11 +325,8 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       openSettings();
       return;
     }
-    const base = sourceLabel(src, p.sources.indexOf(src)).replace(new RegExp(`^${CLARIFIED_PREFIX}`), "");
-    const next = { ...makeSource(src.url, CLARIFIED_PREFIX + base), transcriptRaw: src.transcriptRaw };
-    mutate((q) => addSource(q, next));
-    void run(p.id, next.id, segmentsToMarkdown(src.segments), { label: "Daha anlaşılır", kind: "clarify" });
-  }, [projectRef, settingsRef, openSettings, mutate, run]);
+    void clarifySource(p.id, src.id, true);
+  }, [projectRef, settingsRef, openSettings, clarifySource]);
 
   const customRun = useCallback(
     async (prompt: string) => {

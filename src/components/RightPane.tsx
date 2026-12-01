@@ -548,8 +548,9 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
       )}
       {writeTab && !reviewing && suggCount > 0 && (
         <div className="banner review">
-          <span>
-            ✦ {suggCount} öneri — üstü çizili kısım, yanındaki yeşil metinle değişir. Tek tek ✓ / ✕ ile seç.
+          <span className="review-info" title="Üstü çizili kısım, yanındaki yeşil metinle değişir. Her birini ✓ ile kabul edip ✕ ile reddedebilirsin.">
+            <b>✦ {suggCount} öneri</b>
+            <span className="muted">Üstü çizili kısım yeşil metinle değişir · tek tek ✓ / ✕</span>
           </span>
           <span className="actions">
             <button className="btn small" onClick={() => acceptSuggestions(editor)}>✓ Hepsini kabul et</button>

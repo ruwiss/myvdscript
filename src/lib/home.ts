@@ -62,9 +62,13 @@ export interface ProjectStats {
 /** Projenin videoları ve (varsa) izlenme toplamı / artışı. */
 export function projectStats(meta: ProjectMeta, stats: Record<string, VideoStat>): ProjectStats {
   const srcs = meta.sources?.length ? meta.sources : meta.url ? [{ url: meta.url, title: "" }] : [];
-  const videos = srcs.map((s) => {
+  // Aynı video birden çok kaynakta olabilir ("Anlaşılır" kopyası gibi): bir kez sayılır.
+  const seen = new Set<string>();
+  const videos = srcs.flatMap((s) => {
     const id = videoIdOf(s.url);
-    return { url: s.url, title: s.title, id, stat: id ? stats[id] : undefined };
+    if (id && seen.has(id)) return [];
+    if (id) seen.add(id);
+    return [{ url: s.url, title: s.title, id, stat: id ? stats[id] : undefined }];
   });
   const known = videos.filter((v) => v.stat?.views != null);
   const totalViews = known.length ? known.reduce((a, v) => a + (v.stat!.views ?? 0), 0) : null;

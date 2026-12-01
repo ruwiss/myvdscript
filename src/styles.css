@@ -1061,8 +1061,12 @@ button.vf-title:hover { color: var(--text); }
 .sugg-ins .sugg-ok:hover { background: var(--ok); color: #10241d; }
 .sugg-ins .sugg-no { background: rgba(239,122,140,.16); color: var(--danger); }
 .sugg-ins .sugg-no:hover { background: var(--danger); color: #2a1218; }
-.banner.review { background: rgba(79,209,165,.08); border-bottom: 1px solid rgba(79,209,165,.2); }
-.banner.review .actions { display: flex; gap: 6px; }
+.banner.review { background: rgba(79,209,165,.08); border-bottom: 1px solid rgba(79,209,165,.2); flex-wrap: wrap; row-gap: 6px; padding: 6px 12px 6px 16px; }
+.banner.review .review-info { flex: 1 1 180px; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
+.banner.review .review-info b { white-space: nowrap; color: var(--ok); font-weight: 600; }
+.banner.review .review-info .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.banner.review .actions { display: flex; gap: 6px; flex-shrink: 0; margin-left: auto; }
+.banner.review .actions .btn { white-space: nowrap; }
 
 /* Üst çubuk: yeni sürüm düğmesi */
 .update-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; margin-right: 6px; border-radius: 8px; border: 1px solid rgba(79,209,165,.45); background: rgba(79,209,165,.14); color: var(--ok); font-size: 12.5px; font-weight: 600; cursor: pointer; }
