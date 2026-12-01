@@ -52,24 +52,30 @@ export function monoOf(buf: AudioBuffer): Float32Array {
   return out;
 }
 
-const peakCache = new WeakMap<AudioBuffer, Float32Array>();
+const peakCache = new WeakMap<AudioBuffer, Map<number, Float32Array>>();
 /** Dalga formu için `n` kovada tepe değerleri (0..1, en yükseğe göre ölçekli). */
 export function peaksOf(buf: AudioBuffer, n = 160): Float32Array {
-  const hit = peakCache.get(buf);
-  if (hit && hit.length === n) return hit;
+  const cached = peakCache.get(buf);
+  const hit = cached?.get(n);
+  if (hit) return hit;
   const d = monoOf(buf);
   const out = new Float32Array(n);
-  const step = Math.max(1, Math.floor(d.length / n));
   let max = 0;
   for (let i = 0; i < n; i++) {
     let m = 0;
-    const end = Math.min(d.length, (i + 1) * step);
-    for (let j = i * step; j < end; j += 4) m = Math.max(m, Math.abs(d[j]));
+    const start = Math.floor(i * d.length / n);
+    const end = Math.max(start + 1, Math.floor((i + 1) * d.length / n));
+    for (let j = start; j < end; j += 4) m = Math.max(m, Math.abs(d[j]));
     out[i] = m;
     max = Math.max(max, m);
   }
   if (max > 0) for (let i = 0; i < n; i++) out[i] /= max;
-  peakCache.set(buf, out);
+  if (cached) {
+    if (cached.size >= 4) cached.delete(cached.keys().next().value!);
+    cached.set(n, out);
+  } else {
+    peakCache.set(buf, new Map([[n, out]]));
+  }
   return out;
 }
 
@@ -152,13 +158,13 @@ export class VoicePlayer {
     this.until = end;
     for (const it of loaded) {
       const itEnd = Math.min(it.start + it.buf.duration, end);
-      if (itEnd <= from) continue;
+      if (itEnd <= Math.max(from, it.start)) continue;
       const offset = Math.max(0, from - it.start);
       const when = now + Math.max(0, it.start - from);
       const src = c.createBufferSource();
       src.buffer = it.buf;
       src.connect(c.destination);
-      src.start(when, offset, Math.max(0.01, itEnd - it.start - offset));
+      src.start(when, offset, itEnd - it.start - offset);
       this.sources.push(src);
     }
     if (!this.sources.length) {

@@ -1,14 +1,16 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, onSttProgress } from "../lib/api";
 import { matchCombo, prettyCombo } from "../lib/keys";
 import { voiceKeys } from "../lib/settingsDefaults";
-import { VOICE_RECORD_EVENT, alignPunctuation, buildTimeline, fmtDur, groupTakes, locate, moveTake, packBatches, splitWords, takeParagraphs, takesText, takesToTimed, takeTitle, type TimelineItem } from "../lib/voice";
-import { forgetTakes, loadTake, mergeToWav, peaksOf, primeTake, Recording, renderForStt, VoicePlayer } from "../lib/voiceAudio";
+import { VOICE_RECORD_EVENT, alignPunctuation, buildTimeline, fmtDur, groupTakes, locate, moveTake, packBatches, splitWords, takeParagraphs, takesText, takesToTimed, takeTitle, trimTakeTranscript, type TimelineItem } from "../lib/voice";
+import { forgetTakes, mergeToWav, primeTake, Recording, renderForStt, VoicePlayer } from "../lib/voiceAudio";
 import { sttMissingMessage, sttOptions, whisperOnGpu } from "../lib/stt";
 import { keysClaimed } from "../lib/keyScope";
 import type { Project, Settings, TimedDoc, VoiceTake } from "../lib/types";
+import { VoiceWave } from "./VoiceWave";
+import { VoiceTrimDialog } from "./VoiceTrimDialog";
 
 export type VoiceLink = NonNullable<VoiceTake["link"]>;
 
@@ -27,6 +29,7 @@ interface Props {
 }
 
 type Target = { mode: "new"; at: number } | { mode: "replace"; id: string };
+type DropTarget = { id: string; side: "before" | "after" };
 interface RecState {
   phase: "countdown" | "starting" | "recording" | "saving" | "ready";
   target: Target;
@@ -39,9 +42,7 @@ const STT_GAP = 1;
 /** Tek istekte gönderilen en uzun ses (sn); 16 kHz WAV'da ~19 MB, Groq'un 25 MB sınırının altı. */
 const STT_BATCH_SEC = 600;
 
-/** Yazıya çevrilmemiş parçanın genişliği: saniye başına piksel. */
-const PX_PER_SEC = 7;
-const chipWidth = (sec: number) => Math.max(46, Math.round(sec * PX_PER_SEC));
+const chipWidth = (sec: number) => Math.min(128, Math.max(94, Math.round(89 + sec * 2)));
 
 const isEditable = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
@@ -56,56 +57,6 @@ function scrollToSegment(segmentId: string) {
   el.classList.remove("seg-flash");
   void el.offsetWidth;
   el.classList.add("seg-flash");
-}
-
-// ---------------------------------------------------------------- Dalga formu (genişliğe göre çubuk sayısı)
-
-type WaveProps = { projectId: string; file: string; progress: number | null };
-const Wave = memo(WaveView, (a, b) => a.projectId === b.projectId && a.file === b.file && a.progress === b.progress);
-
-function WaveView({ projectId, file, progress }: WaveProps) {
-  const box = useRef<HTMLDivElement>(null);
-  const [bars, setBars] = useState(0);
-  const [buf, setBuf] = useState<AudioBuffer | null>(null);
-  const [err, setErr] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    setErr(false);
-    loadTake(projectId, file)
-      .then((b) => alive && setBuf(b))
-      .catch(() => alive && setErr(true));
-    return () => {
-      alive = false;
-    };
-  }, [projectId, file]);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const measure = () => setBars(Math.max(8, Math.round(el.clientWidth / 3.5)));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  const peaks = useMemo(() => (buf && bars ? peaksOf(buf, bars) : null), [buf, bars]);
-  const n = peaks?.length ?? 0;
-  return (
-    <div className="vc-wave" ref={box}>
-      {err ? (
-        <span className="vc-err" title="Kayıt dosyası okunamadı">⚠</span>
-      ) : (
-        peaks && (
-          <svg viewBox={`0 0 ${n} 100`} preserveAspectRatio="none" aria-hidden="true">
-            {Array.from(peaks, (p, i) => {
-              const h = Math.max(8, p * 92);
-              return <rect key={i} x={i + 0.2} y={50 - h / 2} width={0.6} height={h} className={progress !== null && i / n < progress ? "on" : ""} />;
-            })}
-          </svg>
-        )
-      )}
-      {progress !== null && <span className="vc-head" style={{ left: `${progress * 100}%` }} />}
-    </div>
-  );
 }
 
 function Meter({ level }: { level: number }) {
@@ -207,7 +158,8 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
   undoRef.current = undo;
   const [menuOpen, setMenuOpen] = useState(false);
   const [ctx, setCtx] = useState<{ id: string; x: number; y: number } | null>(null);
-  const [drag, setDrag] = useState<{ id: string; to: number | null; link: VoiceLink | null } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; target: DropTarget | null } | null>(null);
+  const [trimId, setTrimId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const alive = useRef(true);
   const flowRef = useRef<HTMLDivElement>(null);
@@ -698,13 +650,65 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
   const unlink = (id?: string) =>
     onPatchTakes((ts) => ts.map((t) => (!id || t.id === id ? (({ link: _l, ...rest }) => rest)(t) : t)));
 
-  const dropTake = () => {
-    if (!drag || drag.to === null) return setDrag(null);
-    const from = takes.findIndex((t) => t.id === drag.id);
-    const { id, to, link } = drag;
+  const moveRecording = (id: string, target: DropTarget) => {
+    if (recRef.current) return;
+    pause();
+    let position: number | undefined;
+    onPatchTakes((ts) => {
+      const from = ts.findIndex((t) => t.id === id);
+      const at = ts.findIndex((t) => t.id === target.id);
+      if (from < 0 || at < 0 || from === at) return ts;
+      const next = moveTake(ts, from, at + (target.side === "after" ? 1 : 0)).map((t) =>
+        t.id === id ? { ...t, link: ts[at].link } : t,
+      );
+      position = buildTimeline(next, settings.voiceGapMs).items.find((it) => it.take.id === id)?.start;
+      return next;
+    });
+    if (position !== undefined) setPos(position);
+    setSel(id);
+  };
+
+  const showDropTarget = (target: DropTarget) => {
+    setDrag((d) => d && (d.target?.id !== target.id || d.target.side !== target.side) ? { ...d, target } : d);
+  };
+
+  const dropTake = (target: DropTarget) => {
+    if (drag) moveRecording(drag.id, target);
     setDrag(null);
-    if (from < 0) return;
-    onPatchTakes((ts) => moveTake(ts, from, to).map((t) => (t.id === id ? { ...t, link: link ?? undefined } : t)));
+  };
+
+  const openTrim = (id: string) => {
+    if (recRef.current || stt.busy.has(id)) return;
+    pause();
+    setSel(id);
+    setTrimId(id);
+  };
+
+  const trimRecording = async (original: VoiceTake, bytes: Uint8Array, buffer: AudioBuffer, start: number, end: number) => {
+    const pid = project.id;
+    const { file } = await api.saveVoiceTake(pid, bytes, "wav");
+    let applied = false;
+    if (alive.current && projectRef.current.id === pid) {
+      primeTake(pid, file, buffer);
+      onPatchTakes((ts) => ts.map((t) => {
+        if (t.id !== original.id || t.file !== original.file) return t;
+        applied = true;
+        const stt = t.note && !t.stt?.words.length ? t.stt : trimTakeTranscript(t.stt, start, end);
+        return { ...t, file, duration: buffer.duration, stt };
+      }));
+    }
+    if (!applied) {
+      forgetTakes(pid, file);
+      await api.deleteVoiceTake(pid, file).catch(() => {});
+      if (alive.current) throw new Error("Kayıt değişti, pencereyi yeniden açın.");
+      return;
+    }
+    // Önceki dosya, proje kaydı diske inene kadar korunur. Açılıştaki temizlik artık dosyayı kaldırır.
+    forgetTakes(pid, original.file);
+    fresh.current.delete(original.file);
+    setPos(timelineRef.current.find((it) => it.take.id === original.id)?.start ?? 0);
+    setTrimId(null);
+    onToast("Kayıt kırpıldı");
   };
 
   // ---------------------------------------------------------------- Dışa aktarma
@@ -772,6 +776,7 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
         return;
       }
       if (modalOpen() || isEditable(e.target)) return;
+      if ((e.key === "Enter" || e.key === " ") && e.target instanceof HTMLElement && e.target.closest("button")) return;
       if (r) {
         if (r.phase === "recording") {
           if (matchCombo(e, k.finish)) return consume(), void finishRec();
@@ -864,58 +869,53 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
     </div>
   );
 
-  const dragProps = (it: TimelineItem, link: VoiceLink | null) => ({
-    draggable: true,
-    onDragStart: (e: React.DragEvent) => {
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", it.take.id);
-      setDrag({ id: it.take.id, to: null, link: it.take.link ?? null });
-    },
-    onDragOver: (e: React.DragEvent) => {
-      if (!drag) return;
-      e.preventDefault();
-      const rc = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      const to = e.clientX < rc.left + rc.width / 2 ? it.index : it.index + 1;
-      if (drag.to !== to || drag.link?.segmentId !== link?.segmentId) setDrag({ ...drag, to, link });
-    },
-    onDrop: (e: React.DragEvent) => {
-      e.preventDefault();
-      dropTake();
-    },
-    onDragEnd: () => setDrag(null),
-  });
+  /** Satır boşlukları da bırakma alanıdır. En yakın parçanın sağ ya da sol kenarını seç. */
+  const targetAt = (e: React.DragEvent<HTMLDivElement>): DropTarget | null => {
+    let chip = (e.target as Element).closest<HTMLElement>("[data-take]");
+    if (!chip) {
+      let min = Infinity;
+      for (const el of e.currentTarget.querySelectorAll<HTMLElement>("[data-take]")) {
+        const rect = el.getBoundingClientRect();
+        const dy = Math.max(rect.top - e.clientY, 0, e.clientY - rect.bottom);
+        const dx = Math.max(rect.left - e.clientX, 0, e.clientX - rect.right);
+        const distance = Math.hypot(dx, dy * 4);
+        if (distance >= min) continue;
+        min = distance;
+        chip = el;
+      }
+    }
+    if (!chip?.dataset.take) return null;
+    const rect = chip.getBoundingClientRect();
+    return { id: chip.dataset.take, side: e.clientX < rect.left + rect.width / 2 ? "before" : "after" };
+  };
 
-  /** Parça: üstte dalga, yazıya çevrildiyse altında metin. Çevrilen parça metni kadar uzar. */
-  const chip = (it: TimelineItem, link: VoiceLink | null) => {
+  const chip = (it: TimelineItem) => {
     const t = it.take;
     const words = t.stt?.words ?? [];
+    const text = t.stt?.text.trim();
+    const title = takeTitle(t, it.index);
     const rel = playingId === t.id || cursorId === t.id ? livePos - it.start : -1;
     const busy = stt.busy.has(t.id);
     const cls =
       "vc" +
-      (words.length ? " has-text" : "") +
       (sel === t.id ? " sel" : "") +
       (playingId === t.id ? " playing" : "") +
       (replacingId === t.id ? " replacing" : "") +
-      (drag?.to === it.index ? " drop-before" : drag?.to === it.index + 1 ? " drop-after" : "");
+      (drag?.id === t.id ? " dragging" : "") +
+      (drag?.target?.id === t.id && drag.id !== t.id ? ` drop-${drag.target.side}` : "");
     return (
       <div
         key={t.id}
         data-take={t.id}
         className={cls}
-        style={words.length ? { minWidth: chipWidth(t.duration) } : { width: chipWidth(t.duration) }}
+        style={{ width: chipWidth(t.duration) }}
         onClick={(e) => {
           e.stopPropagation();
           selectTake(t.id);
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
-          // Dalga üzerinde: tıklanan andan; metinde kelimeden (kelime kendi işler)
-          const wave = (e.target as HTMLElement).closest(".vc-wave");
-          if (wave) {
-            const rc = wave.getBoundingClientRect();
-            playFrom(it.start + ((e.clientX - rc.left) / rc.width) * t.duration);
-          } else playFrom(it.start);
+          openTrim(t.id);
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -923,14 +923,12 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
           setSel(t.id);
           setCtx({ id: t.id, x: e.clientX, y: e.clientY });
         }}
-        title={`${it.index + 1}. parça · ${fmtDur(t.duration)} — çift tık: çal · sağ tık: işlemler · sürükle: taşı`}
-        {...dragProps(it, link)}
+        title={text ? `${title} · ${fmtDur(t.duration)}\n\n${text}` : `${title} · ${fmtDur(t.duration)} — çift tıkla ve kırp`}
       >
-        <Wave projectId={project.id} file={t.file} progress={progressOf(it)} />
-        {t.note && <div className="vc-text"><strong>Not</strong>{!words.length && ` · ${t.stt?.text.trim() || takeTitle(t, it.index)}`}</div>}
-        {words.length > 0 && (
-          <div className="vc-text">
-            {words.map((w, wi) => {
+        <VoiceWave projectId={project.id} file={t.file} progress={progressOf(it)} />
+        <div className={"vc-text" + (!text && !t.note ? " muted" : "")}>
+          {t.note && <strong>Not · </strong>}
+          {words.length ? words.map((w, wi) => {
               const next = words[wi + 1];
               const on = rel >= w.s && rel < (next ? next.s : w.e + 0.3);
               return (
@@ -942,18 +940,34 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
                     setSel(t.id);
                     seek(it.start + w.s);
                   }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    setSel(t.id);
-                    playFrom(it.start + w.s);
-                  }}
                 >
                   {w.w}{" "}
                 </span>
               );
-            })}
-          </div>
-        )}
+            }) : text || title}
+        </div>
+        <button
+          type="button"
+          className="vc-grip"
+          draggable={!rec}
+          aria-label={`${title} işlemleri`}
+          title="Sürükle ve taşı, tıkla ve menüyü aç"
+          onDragStart={(e) => {
+            if (recRef.current) return e.preventDefault();
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", t.id);
+            setCtx(null);
+            setDrag({ id: t.id, target: null });
+          }}
+          onDragEnd={() => setDrag(null)}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            setSel(t.id);
+            setCtx({ id: t.id, x: rect.left, y: rect.bottom });
+          }}
+        >⠿</button>
         {busy && <span className="vc-busy" title="Yazıya çevriliyor" />}
         <span className="vc-dur">{fmtDur(t.duration)}</span>
       </div>
@@ -976,12 +990,11 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
   }
 
   const renderPara = (p: (typeof paragraphs)[number], pi: number) => {
-    const link = p.items[0].take.link ?? null;
     const slot = liveSlot !== "tail" && liveSlot?.para === pi ? liveSlot : null;
     const nodes: React.ReactNode[] = [];
     for (const it of p.items) {
       if (slot?.before === it.index) nodes.push(liveChip);
-      nodes.push(chip(it, link));
+      nodes.push(chip(it));
     }
     if (slot && slot.before === null) nodes.push(liveChip);
     return (
@@ -993,13 +1006,34 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
             </button>
           </div>
         )}
-        <div className="vf-flow">{nodes}</div>
+        <div
+          className="vf-flow"
+          onDragOver={(e) => {
+            if (!drag) return;
+            const target = targetAt(e);
+            if (!target) return;
+            e.stopPropagation();
+            e.preventDefault();
+            showDropTarget(target);
+          }}
+          onDrop={(e) => {
+            if (!drag) return;
+            const target = targetAt(e);
+            if (!target) return;
+            e.stopPropagation();
+            e.preventDefault();
+            dropTake(target);
+          }}
+        >{nodes}</div>
       </div>
     );
   };
 
   const ctxTake = ctx ? takes.find((t) => t.id === ctx.id) ?? null : null;
   const ctxIndex = ctxTake ? takes.indexOf(ctxTake) : -1;
+  const trimIndex = trimId ? takes.findIndex((t) => t.id === trimId) : -1;
+  const trimTake = takes[trimIndex];
+  const tail = takes[takes.length - 1];
 
   // ---- Yüzen denetimler
   const floating = (
@@ -1132,13 +1166,14 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
         onClick={() => setSel(null)}
         onDoubleClick={(e) => !(e.target as HTMLElement).closest(".vc") && toStart()}
         onDragOver={(e) => {
-          if (!drag || (e.target as HTMLElement).closest(".vc")) return;
+          if (!drag || !tail) return;
           e.preventDefault();
-          if (drag.to !== takes.length) setDrag({ ...drag, to: takes.length, link: takes[takes.length - 1]?.link ?? null });
+          showDropTarget({ id: tail.id, side: "after" });
         }}
         onDrop={(e) => {
+          if (!drag || !tail) return;
           e.preventDefault();
-          dropTake();
+          dropTake({ id: tail.id, side: "after" });
         }}
       >
         {!takes.length && !rec ? (
@@ -1181,14 +1216,28 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
 
       {floating}
 
+      {visible && trimTake && (
+        <VoiceTrimDialog
+          key={trimTake.file}
+          projectId={project.id}
+          file={trimTake.file}
+          title={takeTitle(trimTake, trimIndex)}
+          onClose={() => setTrimId(null)}
+          onApply={(bytes, buffer, start, end) => trimRecording(trimTake, bytes, buffer, start, end)}
+        />
+      )}
+
       {ctx && ctxTake && (
         <div
           className="menu ctx-menu"
-          style={{ left: Math.min(ctx.x, window.innerWidth - 240), top: Math.min(ctx.y, window.innerHeight - 290) }}
+          style={{ left: Math.max(8, Math.min(ctx.x, window.innerWidth - 240)), top: Math.max(8, Math.min(ctx.y, window.innerHeight - 365)) }}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setCtx(null)}
         >
           <button onClick={() => playFrom(timeline[ctxIndex]?.start ?? 0)}>Buradan çal</button>
+          <button onClick={() => openTrim(ctxTake.id)} disabled={!!rec || stt.busy.has(ctxTake.id)}>Başını ve sonunu kırp…</button>
+          <button disabled={!!rec || ctxIndex <= 0} onClick={() => moveRecording(ctxTake.id, { id: takes[ctxIndex - 1].id, side: "before" })}>Bir sıra geri taşı</button>
+          <button disabled={!!rec || ctxIndex >= takes.length - 1} onClick={() => moveRecording(ctxTake.id, { id: takes[ctxIndex + 1].id, side: "after" })}>Bir sıra ileri taşı</button>
           <button onClick={() => rerecord(ctxTake.id)}>
             Yeniden al <span className="muted">{kb("rerecord")}</span>
           </button>

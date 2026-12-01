@@ -23,8 +23,8 @@ interface Props {
   queuedIds: string[];
   videoStats: ReturnType<typeof useVideoStats>;
   onOpen: (id: string) => void;
-  onNewFromLink: () => void;
-  onNewBlank: () => void;
+  onNewProject: () => void;
+  creatingProject: boolean;
   onEdit: (id: string, patch: ProjectPatch) => void;
   onRename: (id: string) => void;
   onDelete: (id: string) => void;
@@ -143,7 +143,6 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
   const multi = ps.videos.length > 1;
   const st = first?.stat;
   const title = displayTitle(meta, ps);
-  const pct = meta.checkTotal ? Math.round((meta.checkDone / meta.checkTotal) * 100) : 0;
   const allDone = meta.checkTotal > 0 && meta.checkDone === meta.checkTotal;
   const at = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -152,14 +151,17 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
   };
 
   const channel = multi ? `${ps.videos.length} video` : st?.channel;
-  const views = ps.totalViews != null ? `${formatCount(ps.totalViews)} görüntüleme${multi ? " (toplam)" : ""}` : null;
+  const views = ps.totalViews != null ? formatCount(ps.totalViews) : null;
   const uploaded = !multi && st?.uploadedAt ? timeAgo(st.uploadedAt) : null;
+  const videoDetails = multi ? ps.videos.map((v) => {
+    const name = v.stat?.title || v.title || v.url;
+    return v.stat?.views != null ? `${name} · ${formatCount(v.stat.views)} görüntüleme` : name;
+  }).join("\n") : undefined;
+  const statsLabel = [channel, views && `${views} ${multi ? "toplam " : ""}görüntüleme`, uploaded].filter(Boolean).join(" · ");
 
   return (
-    <div
+    <article
       className={"kcard" + (running ? " running" : queuePos ? " queued" : "") + (dragging ? " dragging" : "") + (meta.pinned ? " pinned" : "") + (meta.archived ? " archived" : "")}
-      role="button"
-      tabIndex={0}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData("text/plain", meta.id);
@@ -168,88 +170,44 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
       }}
       onDragEnd={onDragEnd}
       onClick={onOpen}
-      onKeyDown={(e) => e.key === "Enter" && onOpen()}
       onContextMenu={(e) => {
         e.preventDefault();
         onMenu(e.clientX, e.clientY);
       }}
     >
-      <div className={"kthumb" + (multi ? " stacked" : "")}>
+      <div className={"kthumb" + (multi ? " stacked" : "")} title={videoDetails}>
         <div className="kthumb-inner">
           <Thumb id={first?.id ?? null} title={title} />
           {(st?.duration ?? 0) > 0 && !multi && <span className="kbadge dur">{formatDuration(st!.duration)}</span>}
-          {multi && <span className="kbadge count">▤ {ps.videos.length} video</span>}
-          {running && <span className="kbadge run">İşleniyor…</span>}
-          {!running && queuePos > 0 && <span className="kbadge queued">Sırada · {queuePos}</span>}
-          {!running && !queuePos && last && <span className="kbadge last">Son açılan</span>}
-          {multi && (
-            <div className="khover">
-              {ps.videos.map((v, i) => (
-                <div key={v.url + i}>
-                  <span className="ellipsis">{v.stat?.title || v.title || v.url.replace(/^https?:\/\/(www\.)?/, "")}</span>
-                  <b className="tnum">{v.stat?.views != null ? formatCount(v.stat.views) : "—"}</b>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="ktools">
-            <button
-              className={"ktool" + (meta.pinned ? " on" : "")}
-              title={meta.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}
-              aria-label="Sabitle"
-              onClick={(e) => {
-                e.stopPropagation();
-                onPin();
-              }}
-            >
-              <Icon d={I.pin} fill={meta.pinned ? "currentColor" : "none"} />
-            </button>
-            <button className="ktool" title="Menü" aria-label="Menü" onClick={(e) => onMenu(...at(e))}>
-              <Icon d={I.more} size={15} />
-            </button>
-          </div>
+          {multi && <span className="kbadge dur">{ps.videos.length} video</span>}
         </div>
       </div>
 
       <div className="kbody">
-        <div className="ktitle" title={title}>{title}</div>
-        {!ps.videos.length ? (
-          <div className="kmeta muted">Video bağlantısı yok</div>
-        ) : loading && !st ? (
-          <div className="kmeta">
-            <span className="shimmer" style={{ width: "55%" }} />
-            <span className="shimmer" style={{ width: "75%" }} />
-          </div>
-        ) : (
-          <div className="kmeta">
-            {channel && <span className="kchannel ellipsis">{channel}</span>}
-            <span className="kstats">
-              {views ?? "İstatistik yok"}
-              {uploaded && <> · {uploaded}</>}
-            </span>
-          </div>
-        )}
-
-        {meta.note.trim() && (
-          <button className="knote" title={meta.note} onClick={(e) => onPanel(...at(e))}>
-            <Icon d={I.note} size={12} />
-            <span className="ellipsis">{meta.note}</span>
-          </button>
-        )}
+        <button className="ktitle" title={title}>{title}</button>
+        <div className="kmeta">
+          {running && <span className="kstatus run">İşleniyor…</span>}
+          {!running && queuePos > 0 && <span className="kstatus queued">Sırada · {queuePos}</span>}
+          {!running && !queuePos && last && <span className="kstatus last">Son açılan</span>}
+          {loading && !st && first ? (
+            <span className="shimmer" aria-label="İstatistikler yükleniyor" />
+          ) : views ? (
+            <span className="kviews tnum" title={statsLabel}><Icon d={I.eye} size={12} />{views}</span>
+          ) : (
+            <span className="ellipsis" title={statsLabel}>{channel || (ps.videos.length ? "İstatistik yok" : "Senaryo")}</span>
+          )}
+        </div>
 
         <div className="kfoot">
-          <button className={"kcheck" + (allDone ? " done" : "") + (meta.checkTotal ? "" : " empty")} title="Kontrol listesi ve not" onClick={(e) => onPanel(...at(e))}>
+          <button className={"kcheck" + (allDone ? " done" : "")} title="Kontrol listesi ve not" aria-label={meta.checkTotal ? `Kontrol listesi ve not, ${meta.checkDone}/${meta.checkTotal}` : "Liste ekle"} onClick={(e) => onPanel(...at(e))}>
             <Icon d={I.check} size={12} />
-            {meta.checkTotal ? (
-              <>
-                <span className="kbar" style={{ "--p": `${pct}%` } as CSSProperties} />
-                <span className="tnum">{meta.checkDone}/{meta.checkTotal}</span>
-              </>
-            ) : (
-              <span>Liste ekle</span>
-            )}
+            {meta.checkTotal > 0 && <span className="tnum">{meta.checkDone}/{meta.checkTotal}</span>}
           </button>
-          <span className="spacer" />
+          {meta.note.trim() && (
+            <button className="kcheck" title={meta.note} aria-label="Proje notu" onClick={(e) => onPanel(...at(e))}>
+              <Icon d={I.note} size={12} />
+            </button>
+          )}
           {ps.delta != null && (
             <span className="kdelta" title="Son ölçümden beri yeni görüntüleme">
               <Icon d={I.up} size={11} />
@@ -258,11 +216,28 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
           )}
         </div>
       </div>
-    </div>
+      <div className="ktools">
+        <button
+          className={"ktool" + (meta.pinned ? " on" : "")}
+          title={meta.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}
+          aria-label="Sabitle"
+          aria-pressed={meta.pinned}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPin();
+          }}
+        >
+          <Icon d={I.pin} fill={meta.pinned ? "currentColor" : "none"} />
+        </button>
+        <button className="ktool" title="Menü" aria-label="Menü" onClick={(e) => onMenu(...at(e))}>
+          <Icon d={I.more} size={15} />
+        </button>
+      </div>
+    </article>
   );
 }
 
-export function HomePage({ projects, settings, runningId, queuedIds, videoStats, onOpen, onNewFromLink, onNewBlank, onEdit, onRename, onDelete, onSettings, focusSignal, cleanupCount, cleaning, onCleanup }: Props) {
+export function HomePage({ projects, settings, runningId, queuedIds, videoStats, onOpen, onNewProject, creatingProject, onEdit, onRename, onDelete, onSettings, focusSignal, cleanupCount, cleaning, onCleanup }: Props) {
   useTick(30000);
   const { stats, progress, lastUpdated, failed, error, refresh, cacheLoaded } = videoStats;
   const [query, setQuery] = useState("");
@@ -415,8 +390,7 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
           <h1>Script Atölyesi</h1>
           <p className="muted">Bir video linkinden başla ya da boş bir şablonla yaz.</p>
           <div className="row center">
-            <button className="btn primary" onClick={onNewFromLink}>＋ Linkten başlat</button>
-            <button className="btn" onClick={onNewBlank}>＋ Boş şablon</button>
+            <button className="btn primary home-new" disabled={creatingProject} onClick={onNewProject}><Icon d={I.plus} size={15} /> Yeni proje</button>
           </div>
         </div>
       </main>
@@ -470,7 +444,7 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
             <Icon d={I.archive} size={14} /> Arşiv <span className="tnum muted">{archivedTotal}</span>
           </button>
         )}
-        <button className="btn primary" onClick={onNewFromLink}>＋ Linkten başlat</button>
+        <button className="btn primary home-new" disabled={creatingProject} onClick={onNewProject}><Icon d={I.plus} size={15} /> Yeni proje</button>
       </div>
 
       <div className={"board" + (dragId ? " is-dragging" : "")} inert={cleaning}>

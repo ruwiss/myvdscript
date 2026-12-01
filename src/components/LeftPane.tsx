@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { onYtdlpStatus, streamChat } from "../lib/api";
 import { segStyle } from "../lib/colors";
 import { buildInsightMessage, CUSTOM_PROMPT_PLACEHOLDER } from "../lib/prompts";
-import { audioRange, markTimeAt, paragraphsOf, sentenceAtTime } from "../lib/segmentParser";
+import { markTimeAt, paragraphsOf, sentenceAtTime } from "../lib/segmentParser";
 import { activeSource, sourceLabel } from "../lib/sources";
 import { speak } from "../lib/speech";
 import { VOICE_RECORD_EVENT } from "../lib/voice";
@@ -416,18 +416,8 @@ export function LeftPane({
     window.addEventListener("pointerup", up);
   };
 
-  // Seçili cümlenin orijinal sesi (zaman işaretleri varsa); yoksa seslendirme (TTS).
   const speakSel = () => {
     if (!sel) return;
-    const range = audioRange(segments.find((s) => s.id === sel.segmentId)?.marks, sel);
-    if (range && hasVideo) {
-      try {
-        playAt(range.from, range.to ?? range.from + 60);
-      } catch (e: any) {
-        onToast(`Video oynatılamadı: ${e?.message ?? e}`, "error");
-      }
-      return;
-    }
     void speak(sel.quote).then((ok) => ok || onToast("Ses çalınamadı (internet bağlantısını kontrol et)", "error"));
   };
 

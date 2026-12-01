@@ -62,6 +62,18 @@ export function takeParagraphs(takes: VoiceTake[]): { text: string; note: boolea
     .filter(({ text }) => !!text);
 }
 
+/** Kırpılan kaydın kelimelerini yeni başlangıca göre yeniden zamanlar. */
+export function trimTakeTranscript(stt: VoiceTake["stt"], start: number, end: number): VoiceTake["stt"] {
+  if (!stt) return stt;
+  if (!stt.words.length && stt.text.trim()) return null;
+  const words = stt.words.flatMap((word) => {
+    const mid = (word.s + word.e) / 2;
+    if (mid < start || mid >= end) return [];
+    return [{ ...word, s: Math.max(0, word.s - start), e: Math.min(end, word.e) - start }];
+  });
+  return { ...stt, text: words.map((word) => word.w).join(" "), words };
+}
+
 /**
  * Parçaları tek bir zamanlı metne çevirir: kelime zamanları birleşik kayda göre kaydırılır, parçalar arasında satır
  * sonu olur. Bağlı kaynak bölüm değiştiğinde (ve ilk parçada) bölüm başlığı not olarak eklenir.

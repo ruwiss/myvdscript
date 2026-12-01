@@ -98,7 +98,7 @@ export const api = {
   fetchTranscript: (url: string, lang: string, auto: boolean) =>
     invoke<Transcript>("fetch_transcript", { url, lang, auto }),
   tts: (text: string) => invoke<{ lang: string; audio: string }>("tts", { text }),
-  videoMeta: (url: string) => invoke<{ title: string; description: string; channel: string; chapters: { title: string; start: number }[] }>("video_meta", { url }),
+  videoMeta: (url: string) => invoke<{ title: string; description: string; channel: string; channel_url: string; chapters: { title: string; start: number }[] }>("video_meta", { url }),
   videoStreamUrl: (url: string) => invoke<string>("video_stream_url", { url }),
   openExternal: (url: string) => invoke<void>("open_external", { url }),
   saveTextFile: (path: string, contents: string) => invoke<void>("save_text_file", { path, contents }),

@@ -13,8 +13,8 @@ interface Props {
   onEdit: (id: string, patch: ProjectPatch) => void;
   openSignal: number;
   onSelect: (id: string) => void;
-  onNewBlank: () => void;
-  onNewFromLink: () => void;
+  onNewProject: () => void;
+  creatingProject: boolean;
   onRename: () => void;
   onDelete: () => void;
   onClearAll: () => void;
@@ -81,8 +81,7 @@ export function TopBar(p: Props) {
               ))}
             </div>
             <div className="menu-sep" />
-            <button onClick={act(p.onNewBlank)}>＋ Boş şablon</button>
-            <button onClick={act(p.onNewFromLink)}>＋ Linkten başlat</button>
+            <button disabled={p.creatingProject} onClick={act(p.onNewProject)}>＋ Yeni proje</button>
             {current && <button onClick={act(p.onRename)}>Yeniden adlandır</button>}
             {current && <button className="danger" onClick={act(p.onDelete)}>Projeyi sil</button>}
             <div className="menu-sep" />
@@ -113,7 +112,7 @@ export function TopBar(p: Props) {
       )}
       <div className="spacer" data-tauri-drag-region />
       {p.view === "project" && (
-        <button className="icon-btn settings-btn" onClick={p.onNewFromLink} title="Linkten yeni proje başlat" aria-label="Linkten yeni proje başlat">
+        <button className="icon-btn settings-btn" disabled={p.creatingProject} onClick={p.onNewProject} title="Yeni proje" aria-label="Yeni proje">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
             <path d="M12 5v14M5 12h14" />
           </svg>

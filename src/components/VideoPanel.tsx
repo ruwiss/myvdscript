@@ -12,6 +12,7 @@ interface Meta {
   title: string;
   description: string;
   channel: string;
+  channel_url: string;
   chapters: { title: string; start: number }[];
 }
 
@@ -485,7 +486,11 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
             </button>
             <div className="video-head-text">
               <button className="video-title" onClick={openOnYoutube} title="YouTube'da (tarayıcıda) aç">{meta?.title || title}</button>
-              {meta?.channel && <div className="video-channel muted">{meta.channel}</div>}
+              {meta?.channel && (meta.channel_url ? (
+                <button className="video-channel link-btn" title="YouTube kanalını tarayıcıda aç" onClick={() => {
+                  void api.openExternal(meta.channel_url).catch((e) => onToast(String(e), "error"));
+                }}>{meta.channel}</button>
+              ) : <span className="video-channel muted">{meta.channel}</span>)}
             </div>
           </div>
           {chapters.length > 0 && (

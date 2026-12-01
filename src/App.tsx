@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { ConfirmDialog, TextDialog } from "./components/Dialogs";
+import { ConfirmDialog, NewProjectDialog, TextDialog } from "./components/Dialogs";
 import { HomePage } from "./components/HomePage";
 import { LeftPane } from "./components/LeftPane";
 import { RightPane, type RightTab } from "./components/RightPane";
@@ -42,7 +42,7 @@ function previousMonth(now: Date): number {
 }
 
 type Dialog =
-  | { kind: "link" }
+  | { kind: "newProject" }
   | { kind: "rename"; id: string }
   | { kind: "delete"; id: string }
   | { kind: "duplicate"; url: string; existingId: string; existingTitle: string }
@@ -70,6 +70,7 @@ export default function App() {
   const [models, setModels] = useState<string[]>([]);
   const getDocRef = useRef<() => any>(() => null);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [creatingProject, setCreatingProject] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<"ai" | "youtube">("ai");
   const [youtubeIssue, setYoutubeIssue] = useState(false);
@@ -194,17 +195,26 @@ export default function App() {
     checklist: settingsRef.current.defaultChecklist.map((text) => ({ id: crypto.randomUUID(), text, done: false })),
   });
 
-  const newBlank = async () => {
+  const openNewProject = () => {
+    if (!creatingProject) setDialog({ kind: "newProject" });
+  };
+
+  const newBlank = async (title: string, stage: string, note: string) => {
+    setDialog(null);
+    setCreatingProject(true);
     try {
-      await createProject("Yeni proje", "", newProjectExtra());
+      await createProject(title, "", { ...newProjectExtra(), stage, note });
       setView("project");
     } catch (e) {
       toast(`Proje oluşturulamadı: ${e}`, "error");
+    } finally {
+      setCreatingProject(false);
     }
   };
 
   const startFromLink = async (url: string) => {
     setDialog(null);
+    setCreatingProject(true);
     try {
       // Başka bir işlem sürüyorsa yeni proje açılmadan oluşturulur ve sıraya alınır (çalışan iş kesilmez).
       if (pipe.proc.running || pipe.queue.length) {
@@ -217,6 +227,8 @@ export default function App() {
       pipe.fetchForSource(p.sources[0].id, url, undefined, p.id);
     } catch (e) {
       toast(`${e}`, "error");
+    } finally {
+      setCreatingProject(false);
     }
   };
 
@@ -423,8 +435,8 @@ export default function App() {
         onEdit={edit}
         openSignal={openSignal}
         onSelect={openFromHome}
-        onNewBlank={newBlank}
-        onNewFromLink={() => setDialog({ kind: "link" })}
+        onNewProject={openNewProject}
+        creatingProject={creatingProject}
         onRename={() => project && setDialog({ kind: "rename", id: project.id })}
         onDelete={() => project && setDialog({ kind: "delete", id: project.id })}
         onClearAll={() => setDialog({ kind: "clear" })}
@@ -509,8 +521,8 @@ export default function App() {
           queuedIds={pipe.queue.map((j) => j.projectId)}
           videoStats={videoStats}
           onOpen={openFromHome}
-          onNewFromLink={() => setDialog({ kind: "link" })}
-          onNewBlank={newBlank}
+          onNewProject={openNewProject}
+          creatingProject={creatingProject}
           onEdit={edit}
           onRename={(id) => setDialog({ kind: "rename", id })}
           onDelete={(id) => setDialog({ kind: "delete", id })}
@@ -560,8 +572,8 @@ export default function App() {
           onCancel={() => pipe.setSubPick(null)}
         />
       )}
-      {dialog?.kind === "link" && (
-        <TextDialog title="Linkten başlat" label="YouTube video bağlantısı" placeholder="https://www.youtube.com/watch?v=…" confirmLabel="Başlat" onSubmit={newFromLink} onCancel={() => setDialog(null)} />
+      {dialog?.kind === "newProject" && (
+        <NewProjectDialog stages={settings.stages} onBlank={newBlank} onLink={newFromLink} onCancel={() => setDialog(null)} />
       )}
       {dialog?.kind === "rename" && dialogMeta && (
         <TextDialog title="Projeyi yeniden adlandır" initial={dialogMeta.title} confirmLabel="Kaydet" onSubmit={renameProject} onCancel={() => setDialog(null)} />

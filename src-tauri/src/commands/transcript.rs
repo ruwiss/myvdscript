@@ -486,6 +486,7 @@ pub struct VideoMeta {
     pub title: String,
     pub description: String,
     pub channel: String,
+    pub channel_url: String,
     pub chapters: Vec<Chapter>,
 }
 
@@ -496,6 +497,19 @@ pub async fn video_meta(url: String) -> Result<VideoMeta, String> {
     let v = video_info(&url).await?;
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let channel = if v["channel"].is_string() { s("channel") } else { s("uploader") };
+    let channel_url = ["channel_url", "uploader_url"]
+        .iter()
+        .filter_map(|&key| v[key].as_str())
+        .find(|url| url.starts_with("https://www.youtube.com/") || url.starts_with("https://youtube.com/"))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let id = s("channel_id");
+            if id.starts_with("UC") && id.len() == 24 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                format!("https://www.youtube.com/channel/{id}")
+            } else {
+                String::new()
+            }
+        });
     let chapters = v["chapters"]
         .as_array()
         .map(|a| {
@@ -504,7 +518,7 @@ pub async fn video_meta(url: String) -> Result<VideoMeta, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(VideoMeta { title: s("title"), description: s("description"), channel, chapters })
+    Ok(VideoMeta { title: s("title"), description: s("description"), channel, channel_url, chapters })
 }
 
 /// Kare görüntüleyici için videonun doğrudan (sessiz) görüntü akışı adresi (yt-dlp -g).

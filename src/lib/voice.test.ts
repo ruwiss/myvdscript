@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignPunctuation, buildTimeline, encodeWav, fmtDur, locate, moveTake, packBatches, splitWords, takeParagraphs, takesText, takesToTimed } from "./voice";
+import { alignPunctuation, buildTimeline, encodeWav, fmtDur, locate, moveTake, packBatches, splitWords, takeParagraphs, takesText, takesToTimed, trimTakeTranscript } from "./voice";
 import type { VoiceTake } from "./types";
 
 const take = (id: string, duration: number, extra: Partial<VoiceTake> = {}): VoiceTake => ({ id, file: `${id}.webm`, duration, createdAt: 0, ...extra });
@@ -33,6 +33,25 @@ describe("voice timeline", () => {
     expect(moveTake([1, 2, 3, 4], 3, 0)).toEqual([4, 1, 2, 3]);
     expect(moveTake([1, 2, 3], 1, 2)).toEqual([1, 2, 3]);
     expect(moveTake([1, 2, 3], 0, 3)).toEqual([2, 3, 1]);
+  });
+
+  it("kırpma dışında kalan kelimeleri çıkarır ve kalan zamanları yeni sesle eşler", () => {
+    const stt = {
+      lang: "tr",
+      text: "Alma Bu kalsın Sonda",
+      words: [
+        { w: "Alma", s: 0, e: 0.5 },
+        { w: "Bu", s: 0.75, e: 1.5 },
+        { w: "kalsın", s: 1.5, e: 2.25 },
+        { w: "Sonda", s: 2.25, e: 3 },
+      ],
+    };
+    expect(trimTakeTranscript(stt, 1, 2)).toEqual({
+      lang: "tr",
+      text: "Bu kalsın",
+      words: [{ w: "Bu", s: 0, e: 0.5 }, { w: "kalsın", s: 0.5, e: 1 }],
+    });
+    expect(trimTakeTranscript({ lang: "tr", text: "Zamanı bilinmiyor", words: [] }, 1, 2)).toBeNull();
   });
 });
 
