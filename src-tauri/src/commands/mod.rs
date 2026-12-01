@@ -7,6 +7,7 @@ pub mod projects;
 pub mod settings;
 pub mod stt;
 pub mod tts;
+pub mod update;
 pub mod transcript;
 pub mod videos;
 pub mod voice;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { api, streamChat, type SubOption, type SubtitleList } from "../lib/api";
 import { advanceStage } from "../lib/home";
-import { PipelineError, processTranscript, type PipelineRun, type ResumeState } from "../lib/pipeline";
+import { PipelineError, processTranscript, type PipelineRun, type ProcessKind, type ResumeState } from "../lib/pipeline";
 import { buildEditMessage, EDIT_SYSTEM_PROMPT } from "../lib/prompts";
 import { parseSegments, segmentsToMarkdown } from "../lib/segmentParser";
 import {
@@ -12,6 +12,7 @@ import {
   NEW_TITLES,
   patchSource,
   restoreHistory,
+  sourceLabel,
   titleFromText,
   withPastedText,
 } from "../lib/sources";
@@ -19,6 +20,9 @@ import { aiNotReadyMsg, aiReady, mainModel } from "../lib/ai";
 import type { Project, ProcState, Segment, Settings } from "../lib/types";
 
 export const IDLE: ProcState = { running: false, phase: null, progress: null, error: null, live: null, sourceId: null, projectId: null, resumable: false };
+
+/** Anlaşılır hale getirilmiş kaynak sekmelerinin başlık öneki. */
+const CLARIFIED_PREFIX = "Anlaşılır · ";
 
 /** Seçim bekleyen altyazı listesi (hangi kaynak için istendiği ile birlikte). */
 export interface SubPick {
@@ -128,7 +132,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   }, []);
 
   const run = useCallback(
-    async (pid: string, sourceId: string, text: string, o: { label: string; resume?: Resumable }) => {
+    async (pid: string, sourceId: string, text: string, o: { label: string; resume?: Resumable; kind?: ProcessKind }) => {
       const s: Settings = settingsRef.current;
       if (!o.resume) {
         if (!aiReady(s)) {
@@ -144,7 +148,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         s,
         (segs: Segment[]) => setProc((p) => ({ ...p, live: segs })),
         (progress) => setProc((p) => ({ ...p, progress })),
-        { resume: o.resume?.state },
+        { resume: o.resume?.state, kind: o.kind },
       );
       runRef.current = pipeline;
       let historyPushed = o.resume?.historyPushed ?? false;
@@ -257,6 +261,27 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     if (src.transcriptRaw) runActive(src.id, src.transcriptRaw, { label: "Varsayılan istem" });
     else if (src.url.trim()) fetchForSource(src.id, src.url.trim());
   }, [projectRef, runActive, fetchForSource]);
+
+  /**
+   * "Daha anlaşılır hale getir": etkin kaynağın işlenmiş metnini, konuyu bilmeyen biri için sadeleştirir.
+   * Mevcut metne dokunmaz; sonuç, aynı video/altyazıyı taşıyan yeni bir kaynak sekmesine yazılır.
+   */
+  const clarify = useCallback(() => {
+    const p = projectRef.current;
+    if (!p || procRef.current.running) return;
+    const src = activeSource(p);
+    if (!src.segments.length) return;
+    const cfg = settingsRef.current;
+    if (!aiReady(cfg)) {
+      setProc({ ...IDLE, sourceId: src.id, projectId: p.id, error: `${aiNotReadyMsg(cfg)}.` });
+      openSettings();
+      return;
+    }
+    const base = sourceLabel(src, p.sources.indexOf(src)).replace(new RegExp(`^${CLARIFIED_PREFIX}`), "");
+    const next = { ...makeSource(src.url, CLARIFIED_PREFIX + base), transcriptRaw: src.transcriptRaw };
+    mutate((q) => addSource(q, next));
+    void run(p.id, next.id, segmentsToMarkdown(src.segments), { label: "Daha anlaşılır", kind: "clarify" });
+  }, [projectRef, settingsRef, openSettings, mutate, run]);
 
   const customRun = useCallback(
     async (prompt: string) => {
@@ -426,6 +451,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     resume,
     reprocess,
     customRun,
+    clarify,
     editText,
     fetchActive,
     fetchForSource,

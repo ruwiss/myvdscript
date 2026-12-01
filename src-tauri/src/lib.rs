@@ -3,7 +3,7 @@ mod http;
 mod store;
 mod ytdlp;
 
-use commands::{ai, cli, export, external, images, projects, settings, stt, transcript, tts, videos, voice, whisper};
+use commands::{ai, cli, export, external, images, projects, settings, stt, transcript, tts, update, videos, voice, whisper};
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -20,6 +20,7 @@ pub fn run() {
         .manage(ai::AiState::default())
         .setup(|app| {
             let _ = ytdlp::APP.set(app.handle().clone());
+            update::cleanup();
             let appdata = app.path().data_dir().map_err(|e| e.to_string())?;
             let root = store::pick_root(appdata);
             store::init(root);
@@ -90,6 +91,9 @@ pub fn run() {
             voice::prune_voice_takes,
             voice::export_voice_takes,
             voice::save_binary_file,
+            update::update_check,
+            update::update_download,
+            update::update_apply,
         ])
         .run(tauri::generate_context!())
         .expect("uygulama başlatılamadı");

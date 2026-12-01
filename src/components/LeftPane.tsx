@@ -31,6 +31,8 @@ interface Props {
   onReprocess: () => void;
   onEditText: (sourceId: string, segments: Segment[]) => void;
   onCustomRun: (prompt: string) => void;
+  /** Metni, konuyu bilmeyen biri için daha anlaşılır hale getirip yeni kaynak sekmesi olarak ekler. */
+  onClarify: () => void;
   onCancel: () => void;
   onResume: () => void;
   /** Etkin (boş) kaynak için bağlantı + isteğe bağlı başlıkla başlat. */
@@ -241,6 +243,7 @@ export function LeftPane({
   onChat,
   onReprocess,
   onCustomRun,
+  onClarify,
   onEditText,
   onCancel,
   onResume,
@@ -617,6 +620,16 @@ export function LeftPane({
                       }}
                     >
                       AI ile düzenle… <span className="muted">Mevcut metin + altyazı bağlamı + talimatın</span>
+                    </button>
+                  )}
+                  {segments.length > 0 && (
+                    <button
+                      onClick={() => {
+                        closeMenu();
+                        onClarify();
+                      }}
+                    >
+                      Daha anlaşılır hale getir <span className="muted">Konuyu bilmeyen biri için, yeni sekmede</span>
                     </button>
                   )}
                   {source.url.trim() && (

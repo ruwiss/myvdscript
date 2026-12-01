@@ -23,6 +23,8 @@ import { aiNotReadyMsg, aiReady } from "../lib/ai";
 import { TimedPane } from "./TimedPane";
 import { VoicePane } from "./VoicePane";
 import { fmtDur } from "../lib/voice";
+import { reviewClarity, type ReviewRun } from "../lib/clarityReview";
+import { acceptSuggestions, ClarifySuggestions, rejectSuggestions, setSuggestions } from "./clarifySuggestions";
 
 export type RightTab = "write" | "timed" | "voice";
 
@@ -64,6 +66,10 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
   const [replaceDoc, setReplaceDoc] = useState<{ doc: TimedDoc; words: number } | null>(null);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
   const alive = useRef(true);
+  // AI anlaşılırlık incelemesi: sürerken ilerleme; bitince ekranda bekleyen öneri sayısı.
+  const [reviewing, setReviewing] = useState<{ done: number; total: number } | null>(null);
+  const [suggCount, setSuggCount] = useState(0);
+  const reviewRef = useRef<ReviewRun | null>(null);
 
   // Resim takibi: editör ve zamanlı altyazı birlikte değerlendirilir; hiçbirinde kalmayan resim silinir.
   const known = useRef<Set<string>>(new Set([...collectImagePaths(project.editorDoc), ...collectTimedPaths(project.timed)]));
@@ -134,6 +140,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
       ScriptNote,
       Markdown,
       MarkdownEnter,
+      ClarifySuggestions.configure({ onChange: (list) => setSuggCount(list.length) }),
     ],
     content: project.editorDoc ?? "",
     shouldRerenderOnTransaction: true,
@@ -221,8 +228,48 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
     alive.current = true;
     return () => {
       alive.current = false;
+      reviewRef.current?.cancel();
     };
   }, []);
+
+  /**
+   * Senaryonun tamamını AI'a gönderir; anlaşılması zor kısımlar için öneriler metnin üzerinde
+   * üstü çizili eski + yeşil yeni metin olarak gösterilir. İnceleme sürerken editör salt okunur
+   * (önerilerin konumları kaymasın).
+   */
+  const runReview = async () => {
+    const ed = editorRef.current;
+    if (!ed || reviewRef.current) return;
+    if (!aiReady(settings)) {
+      onToast(`AI anlaşılırlık kontrolü için: ${aiNotReadyMsg(settings).toLocaleLowerCase("tr")}`, "error");
+      onOpenSettings();
+      return;
+    }
+    if (!ed.getText().trim()) {
+      onToast("Senaryo boş", "error");
+      return;
+    }
+    rejectSuggestions(ed);
+    setPick(null);
+    const run = reviewClarity(ed.state.doc, settings, (done, total) => alive.current && setReviewing({ done, total }));
+    reviewRef.current = run;
+    setReviewing({ done: 0, total: 1 });
+    ed.setEditable(false);
+    try {
+      const list = await run.promise;
+      if (!alive.current) return;
+      setSuggestions(ed, list);
+      onToast(list.length ? `AI ${list.length} yer için daha anlaşılır bir anlatım önerdi` : "AI değiştirilmesi gereken bir yer bulmadı");
+    } catch (e: any) {
+      if (alive.current && e?.message !== "İptal edildi") onToast(`AI anlaşılırlık kontrolü başarısız: ${e?.message ?? e}`, "error");
+    } finally {
+      reviewRef.current = null;
+      if (alive.current) {
+        ed.setEditable(true);
+        setReviewing(null);
+      }
+    }
+  };
 
   useEffect(() => {
     registerGetDoc(() => editor?.getJSON() ?? project.editorDoc);
@@ -431,6 +478,16 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
           )}
         </div>
         <span className="spacer" />
+        {writeTab && (
+          <button
+            className="btn small"
+            onClick={runReview}
+            disabled={!!reviewing || !!busy}
+            title="Senaryonun tamamını AI'a gönder: anlaşılması zor yerler için öneriler metnin üzerinde gösterilir, her birini ✓ ile kabul edip ✕ ile reddedebilirsin"
+          >
+            ✦ Anlaşılırlık
+          </button>
+        )}
         {timedTab && editorAtts.current && (
           <button
             className="btn small"
@@ -481,6 +538,23 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
       {placing && (
         <div className="banner busy">
           <span>✦ AI senaryodaki resim ve notların yerini buluyor… ({placing.done}/{placing.total})</span>
+        </div>
+      )}
+      {writeTab && reviewing && (
+        <div className="banner busy">
+          <span>✦ AI senaryoyu anlaşılırlık için inceliyor… ({reviewing.done}/{reviewing.total} parça) — bitene kadar metin düzenlenemez</span>
+          <button className="btn small" onClick={() => reviewRef.current?.cancel()}>İptal</button>
+        </div>
+      )}
+      {writeTab && !reviewing && suggCount > 0 && (
+        <div className="banner review">
+          <span>
+            ✦ {suggCount} öneri — üstü çizili kısım, yanındaki yeşil metinle değişir. Tek tek ✓ / ✕ ile seç.
+          </span>
+          <span className="actions">
+            <button className="btn small" onClick={() => acceptSuggestions(editor)}>✓ Hepsini kabul et</button>
+            <button className="btn small" onClick={() => rejectSuggestions(editor)}>✕ Hepsini reddet</button>
+          </span>
         </div>
       )}
       {checking && (

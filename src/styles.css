@@ -1051,3 +1051,21 @@ button.vf-title:hover { color: var(--text); }
 .home-cleanup { position: absolute; z-index: 20; inset-block-start: calc(100% + 8px); inset-inline-end: 0; width: max-content; max-width: min(340px, 85vw); padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #202431; box-shadow: 0 10px 30px #0007; }
 .home-cleanup p { margin: 6px 0 12px; }
 .home-cleanup .row { justify-content: flex-end; flex-wrap: wrap; }
+
+/* Senaryo: AI anlaşılırlık önerileri (diff görünümü) */
+.sugg-del { text-decoration: line-through; text-decoration-color: rgba(239,122,140,.85); color: #c9a3ab; background: rgba(239,122,140,.12); border-radius: 3px; }
+.sugg-ins { display: inline; margin-left: 4px; padding: 1px 2px 1px 5px; background: rgba(79,209,165,.13); border-bottom: 1px solid rgba(79,209,165,.5); border-radius: 4px; white-space: normal; }
+.sugg-ins .sugg-text { color: #9ff0d2; }
+.sugg-ins button { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-left: 4px; vertical-align: 1px; border-radius: 5px; border: 1px solid transparent; font: 600 12px/1 var(--ui-font); cursor: pointer; user-select: none; }
+.sugg-ins .sugg-ok { background: rgba(79,209,165,.2); color: var(--ok); }
+.sugg-ins .sugg-ok:hover { background: var(--ok); color: #10241d; }
+.sugg-ins .sugg-no { background: rgba(239,122,140,.16); color: var(--danger); }
+.sugg-ins .sugg-no:hover { background: var(--danger); color: #2a1218; }
+.banner.review { background: rgba(79,209,165,.08); border-bottom: 1px solid rgba(79,209,165,.2); }
+.banner.review .actions { display: flex; gap: 6px; }
+
+/* Üst çubuk: yeni sürüm düğmesi */
+.update-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; margin-right: 6px; border-radius: 8px; border: 1px solid rgba(79,209,165,.45); background: rgba(79,209,165,.14); color: var(--ok); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.update-btn:hover:not(:disabled) { background: var(--ok); color: #10241d; }
+.update-btn:disabled { opacity: .75; cursor: default; }
+.update-btn .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }

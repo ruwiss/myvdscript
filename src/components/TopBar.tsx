@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ProjectPatch } from "../lib/api";
 import type { ProjectMeta, StageDef } from "../lib/types";
 import { StagePanel, StagePill } from "./StagePanel";
+import { UpdateButton } from "./UpdateButton";
 import { WindowControls } from "./WindowControls";
 
 interface Props {
@@ -19,6 +20,9 @@ interface Props {
   onDelete: () => void;
   onClearAll: () => void;
   onSettings: () => void;
+  /** Güncelleme kurulup uygulama yeniden açılmadan önce bekleyen kayıtları yazar. */
+  onBeforeUpdate: () => Promise<void>;
+  onError: (msg: string) => void;
 }
 
 export function TopBar(p: Props) {
@@ -111,6 +115,7 @@ export function TopBar(p: Props) {
       </div>
       )}
       <div className="spacer" data-tauri-drag-region />
+      <UpdateButton beforeApply={p.onBeforeUpdate} onError={p.onError} />
       {p.view === "project" && (
         <button className="icon-btn settings-btn" disabled={p.creatingProject} onClick={p.onNewProject} title="Yeni proje" aria-label="Yeni proje">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">

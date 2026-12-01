@@ -442,6 +442,10 @@ export default function App() {
         onDelete={() => project && setDialog({ kind: "delete", id: project.id })}
         onClearAll={() => setDialog({ kind: "clear" })}
         onSettings={() => setShowSettings(true)}
+        onBeforeUpdate={async () => {
+          await Promise.all([saver.flush(), settingsSaver.flush()]);
+        }}
+        onError={(msg) => toast(msg, "error")}
       />
 
       {showProject && project && source ? (
@@ -458,6 +462,7 @@ export default function App() {
               onChat={onChat}
               onReprocess={pipe.reprocess}
               onCustomRun={pipe.customRun}
+              onClarify={pipe.clarify}
               onEditText={pipe.editText}
               onCancel={pipe.cancel}
               onResume={pipe.resume}

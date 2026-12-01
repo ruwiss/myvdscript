@@ -164,6 +164,33 @@ export function chunkText(text: string, max: number): string[] {
 }
 
 /**
+ * `### [KONU: …]` biçimli metni bölüm sınırlarından parçalar: bölümler bölünmez, parçalar `max`
+ * karakteri aşmayacak şekilde ardışık bölümlerle doldurulur (tek bölüm `max`'tan uzunsa tek başına kalır).
+ */
+export function chunkByHeadings(md: string, max: number): string[] {
+  const blocks: string[] = [];
+  let cur: string[] = [];
+  for (const line of md.replace(/\r\n/g, "\n").split("\n")) {
+    if (HEADING.test(line) && cur.some((l) => l.trim())) {
+      blocks.push(cur.join("\n").trim());
+      cur = [];
+    }
+    cur.push(line);
+  }
+  if (cur.some((l) => l.trim())) blocks.push(cur.join("\n").trim());
+  const out: string[] = [];
+  let acc = "";
+  for (const b of blocks) {
+    if (acc && acc.length + b.length + 2 > max) {
+      out.push(acc);
+      acc = b;
+    } else acc = acc ? `${acc}\n\n${b}` : b;
+  }
+  if (acc) out.push(acc);
+  return out;
+}
+
+/**
  * Oynatma zamanında çalan çevrilmiş (Türkçe) cümle: tüm bölümler içinde başlangıcı `time`'dan önce olan en son cümle.
  * Zaman işareti olmayan bölümler atlanır; hiç yoksa boş döner.
  */

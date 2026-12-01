@@ -1,7 +1,7 @@
 import { streamChat, type StreamHandle } from "./api";
 import { buildStyleSystemPrompt } from "./styleReferences";
-import { buildChunkMessage } from "./prompts";
-import { chunkText, parseSegments } from "./segmentParser";
+import { buildChunkMessage, buildClarifyMessage, CLARIFY_SYSTEM_PROMPT } from "./prompts";
+import { chunkByHeadings, chunkText, parseSegments } from "./segmentParser";
 import { mainModel } from "./ai";
 import type { Segment, Settings } from "./types";
 
@@ -19,7 +19,12 @@ export interface ResumeState {
   acc: string;
   /** Sıradaki (başarısız olan) parçanın indeksi. */
   next: number;
+  /** İşlem türü: altyazıdan metin üretme (varsayılan) ya da işlenmiş metni daha anlaşılır hale getirme. */
+  kind?: ProcessKind;
 }
+
+/** "clarify": girdi, `### [KONU: …]` biçimli işlenmiş metindir; bölüm sınırlarından parçalanır. */
+export type ProcessKind = "transcript" | "clarify";
 
 /** İşlem hata/iptal ile bittiğinde fırlatılır; kısmi sonuç ve devam durumu taşır. */
 export class PipelineError extends Error {
@@ -63,18 +68,19 @@ export function processTranscript(
   s: Settings,
   onSegments: (segs: Segment[]) => void,
   onProgress: (p: Progress) => void,
-  opts: { resume?: ResumeState; deps?: Partial<PipelineDeps> } = {},
+  opts: { resume?: ResumeState; deps?: Partial<PipelineDeps>; kind?: ProcessKind } = {},
 ): PipelineRun {
   const deps: PipelineDeps = { ...realDeps, ...opts.deps };
-  const state: ResumeState = opts.resume ? { ...opts.resume } : { transcript, settings: s, acc: "", next: 0 };
+  const state: ResumeState = opts.resume ? { ...opts.resume } : { transcript, settings: s, acc: "", next: 0, kind: opts.kind };
   let current: StreamHandle | null = null;
   let cancelled = false;
   let wake: (() => void) | null = null;
 
   const promise = (async () => {
     const cfg = state.settings;
-    const system = buildStyleSystemPrompt(cfg.systemPrompt, cfg.styleReferences, cfg.styleEnabled);
-    const chunks = chunkText(state.transcript, cfg.chunkChars);
+    const clarify = state.kind === "clarify";
+    const system = clarify ? CLARIFY_SYSTEM_PROMPT : buildStyleSystemPrompt(cfg.systemPrompt, cfg.styleReferences, cfg.styleEnabled);
+    const chunks = clarify ? chunkByHeadings(state.transcript, cfg.chunkChars) : chunkText(state.transcript, cfg.chunkChars);
     onProgress({ done: state.next, total: chunks.length });
     if (state.acc) onSegments(parseSegments(state.acc));
     try {
@@ -90,7 +96,7 @@ export function processTranscript(
               ai: cfg,
               model: mainModel(cfg),
               system,
-              user: buildChunkMessage(chunks[i], prevTitle, i, chunks.length),
+              user: clarify ? buildClarifyMessage(chunks[i], i, chunks.length) : buildChunkMessage(chunks[i], prevTitle, i, chunks.length),
               temperature: cfg.temperature,
               onText: (full) => onSegments(parseSegments(base + full)),
             });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PipelineError, processTranscript, RETRY_DELAYS, type PipelineDeps } from "./pipeline";
-import { DEFAULT_SYSTEM_PROMPT } from "./prompts";
-import { chunkText } from "./segmentParser";
+import { CLARIFY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT } from "./prompts";
+import { chunkByHeadings, chunkText } from "./segmentParser";
 import type { Settings } from "./types";
 
 const settings = { baseUrl: "u", model: "m", temperature: 0, systemPrompt: DEFAULT_SYSTEM_PROMPT, chunkChars: 20 } as Settings;
@@ -92,5 +92,31 @@ describe("işleme hattı: devam etme", () => {
     expect(err.cancelled).toBe(true);
     expect(err.message).toBe("İptal edildi");
     expect(err.resume.next).toBe(0);
+  });
+});
+
+describe("işleme hattı: daha anlaşılır hale getirme", () => {
+  const md = "### [KONU: A]\n\n[00:01] Birinci bölüm metni.\n\n### [KONU: B]\n\n[00:05] İkinci bölüm metni.";
+
+  it("bölümleri bölmeden başlık sınırlarından parçalar", () => {
+    expect(chunkByHeadings(md, 1000)).toEqual([md]);
+    expect(chunkByHeadings(md, 40)).toEqual(["### [KONU: A]\n\n[00:01] Birinci bölüm metni.", "### [KONU: B]\n\n[00:05] İkinci bölüm metni."]);
+  });
+
+  it("anlaşılırlık istemiyle ve başlıklı parçalarla çalışır, sonuç bölümleri korur", async () => {
+    const systems: string[] = [];
+    const users: string[] = [];
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { system: string; user: string }) => {
+        systems.push(o.system);
+        users.push(o.user);
+        return ok(o.user.slice(o.user.indexOf("###")));
+      }) as PipelineDeps["chat"],
+    };
+    const segs = await processTranscript(md, { ...settings, chunkChars: 40 }, noop, noop, { deps, kind: "clarify" }).promise;
+    expect(systems).toEqual([CLARIFY_SYSTEM_PROMPT, CLARIFY_SYSTEM_PROMPT]);
+    expect(users[0]).toContain("1/2");
+    expect(segs.map((s) => s.title)).toEqual(["A", "B"]);
+    expect(segs[1].marks?.[0].t).toBe(5);
   });
 });

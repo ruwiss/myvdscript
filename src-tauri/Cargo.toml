@@ -1,6 +1,6 @@
 [package]
 name = "script-atolyesi"
-version = "0.1.0"
+version = "0.2.0"
 description = "YouTube script yazım aracı"
 edition = "2021"
 
@@ -25,6 +25,7 @@ keyring = { version = "3", features = ["windows-native"] }
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 regex = "1"
+sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
