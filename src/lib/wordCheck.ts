@@ -2,6 +2,7 @@ import { streamChat } from "./api";
 import { parseDrops } from "./disfluency";
 import { WORD_CHECK_PROMPT } from "./prompts";
 import { fmtTime, wordNumbers } from "./timed";
+import { mainModel } from "./ai";
 import type { DisfluencyKind, Settings, TimedDoc } from "./types";
 
 const CHUNK_WORDS = 180;
@@ -54,8 +55,8 @@ export async function checkWords(
   for (let i = 0; i < chunks.length; i++) {
     const lines = chunks[i].map((w) => `${w.n} [${fmtTime(w.s, 1)}] ${w.w}`).join("\n");
     const text = await streamChat({
-      baseUrl: s.baseUrl,
-      model: s.model,
+      ai: s,
+      model: mainModel(s),
       system: WORD_CHECK_PROMPT,
       user: `Kelimeler:\n${lines}`,
       temperature: 0,

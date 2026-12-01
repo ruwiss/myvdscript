@@ -89,6 +89,8 @@ const I = {
   plus: "M12 5v14M5 12h14",
   search: "M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM21 21l-4.3-4.3",
   archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
+  restore: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
+  close: "M18 6L6 18M6 6l12 12",
 };
 
 /**
@@ -136,9 +138,11 @@ interface CardProps {
   onPin: () => void;
   onDragStart: () => void;
   onDragEnd: () => void;
+  /** Arşiv çekmecesinde: kartı arşivden çıkarır. */
+  onRestore?: () => void;
 }
 
-function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOpen, onMenu, onPanel, onPin, onDragStart, onDragEnd }: CardProps) {
+function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOpen, onMenu, onPanel, onPin, onDragStart, onDragEnd, onRestore }: CardProps) {
   const first = ps.videos.find((v) => v.id) ?? null;
   const multi = ps.videos.length > 1;
   const st = first?.stat;
@@ -164,6 +168,10 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
       className={"kcard" + (running ? " running" : queuePos ? " queued" : "") + (dragging ? " dragging" : "") + (meta.pinned ? " pinned" : "") + (meta.archived ? " archived" : "")}
       draggable
       onDragStart={(e) => {
+        // Seçili metin varsa tarayıcı seçimi (birden çok kartı) sürükler; yalnızca bu kart sürüklensin.
+        window.getSelection()?.removeAllRanges();
+        const r = e.currentTarget.getBoundingClientRect();
+        e.dataTransfer.setDragImage(e.currentTarget, e.clientX - r.left, e.clientY - r.top);
         e.dataTransfer.setData("text/plain", meta.id);
         e.dataTransfer.effectAllowed = "move";
         onDragStart();
@@ -215,6 +223,20 @@ function KanbanCard({ meta, ps, loading, running, queuePos, last, dragging, onOp
             </button>
           )}
           <div className="ktools">
+            {onRestore && (
+              <button
+                className="ktool restore"
+                title="Arşivden çıkar"
+                aria-label="Arşivden çıkar"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRestore();
+                }}
+              >
+                <Icon d={I.restore} size={13} />
+                <span>Geri al</span>
+              </button>
+            )}
             <button
               className={"ktool" + (meta.pinned ? " on" : "")}
               title={meta.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}
@@ -253,11 +275,15 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
     if (focusSignal) searchRef.current?.focus();
   }, [focusSignal]);
   useEffect(() => {
-    if (!pop) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPop(null);
+    if (!pop && !showArchive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (pop) setPop(null);
+      else setShowArchive(false);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pop]);
+  }, [pop, showArchive]);
 
   const f = { query, stage: null, sort };
   const active = useMemo(() => filterSort(projects.filter((p) => !p.archived), f, stats, stages), [projects, query, sort, stats, stages]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -300,6 +326,8 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
     },
   });
 
+  const dragMeta = dragId ? projects.find((p) => p.id === dragId) : null;
+
   const card = (m: ProjectMeta) => (
     <KanbanCard
       key={m.id}
@@ -319,6 +347,7 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
         setDragId(null);
         setDropCol(null);
       }}
+      onRestore={m.archived ? () => onEdit(m.id, { archived: false }) : undefined}
     />
   );
 
@@ -439,49 +468,65 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
             </aside>
           )}
         </div>
-        {archivedTotal > 0 && (
-          <button className={"btn home-arch" + (showArchive ? " on" : "")} onClick={() => setShowArchive(!showArchive)} title="Arşiv sütununu göster/gizle">
-            <Icon d={I.archive} size={14} /> Arşiv <span className="tnum muted">{archivedTotal}</span>
-          </button>
-        )}
+        <button className={"btn home-arch" + (showArchive ? " on" : "")} onClick={() => setShowArchive(!showArchive)} title="Arşivi göster/gizle" aria-expanded={showArchive}>
+          <Icon d={I.archive} size={14} /> Arşiv {archivedTotal > 0 && <span className="tnum muted">{archivedTotal}</span>}
+        </button>
         <button className="btn primary home-new" disabled={creatingProject} onClick={onNewProject}><Icon d={I.plus} size={15} /> Yeni proje</button>
       </div>
 
-      <div className={"board" + (dragId ? " is-dragging" : "")} inert={cleaning}>
-        {stages.map((s) => {
-          const col = columns.get(s.id) ?? [];
-          return (
-            <section
-              key={s.id}
-              className={"kcol" + (dropCol === s.id ? " drop" : "")}
-              style={{ "--c": s.color } as CSSProperties}
-              {...colProps(s.id)}
-            >
-              <header className="kcol-head">
-                <i />
-                <span className="ellipsis">{s.label}</span>
-                <b className="tnum">{col.length}</b>
-              </header>
-              <div className="kcol-body">
-                {col.map(card)}
-                {col.length === 0 && <div className="kcol-empty">{dragId ? "Buraya bırak" : query ? "Eşleşen yok" : "Boş"}</div>}
-              </div>
-            </section>
-          );
-        })}
-        {(showArchive || dragId) && archivedTotal + (dragId ? 1 : 0) > 0 && (
-          <section className={"kcol archive" + (dropCol === ARCHIVE ? " drop" : "")} style={{ "--c": "#6b7085" } as CSSProperties} {...colProps(ARCHIVE)}>
-            <header className="kcol-head">
-              <Icon d={I.archive} size={13} />
-              <span>Arşiv</span>
-              <b className="tnum">{archived.length}</b>
-            </header>
-            <div className="kcol-body">
-              {showArchive && archived.map(card)}
-              {(!showArchive || archived.length === 0) && <div className="kcol-empty">{dragId ? "Arşivlemek için bırak" : "Boş"}</div>}
-            </div>
-          </section>
+      <div className={"board-wrap" + (dragId ? " is-dragging" : "")} inert={cleaning}>
+        <div className="board">
+          {stages.map((s) => {
+            const col = columns.get(s.id) ?? [];
+            return (
+              <section
+                key={s.id}
+                className={"kcol" + (dropCol === s.id ? " drop" : "")}
+                style={{ "--c": s.color } as CSSProperties}
+                {...colProps(s.id)}
+              >
+                <header className="kcol-head">
+                  <i />
+                  <span className="ellipsis">{s.label}</span>
+                  <b className="tnum">{col.length}</b>
+                </header>
+                <div className="kcol-body">
+                  {col.map(card)}
+                  {col.length === 0 && <div className="kcol-empty">{dragId ? "Buraya bırak" : query ? "Eşleşen yok" : "Boş"}</div>}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+
+        {dragMeta && !dragMeta.archived && !showArchive && (
+          <div className={"archive-drop" + (dropCol === ARCHIVE ? " over" : "")} {...colProps(ARCHIVE)}>
+            <Icon d={I.archive} size={15} />
+            Arşive bırak
+          </div>
         )}
+
+        <aside
+          className={"archive-drawer" + (showArchive ? " open" : "") + (dropCol === ARCHIVE ? " drop" : "") + (dragMeta?.archived ? " passing" : "")}
+          aria-hidden={!showArchive}
+          inert={!showArchive}
+          {...colProps(ARCHIVE)}
+        >
+          <header className="archive-head">
+            <Icon d={I.archive} size={14} />
+            <span>Arşiv</span>
+            <b className="tnum">{archived.length}</b>
+            <button className="ktool" title="Kapat (Esc)" aria-label="Arşivi kapat" onClick={() => setShowArchive(false)}>
+              <Icon d={I.close} size={14} />
+            </button>
+          </header>
+          <div className="kcol-body">
+            {showArchive && archived.map(card)}
+            {archived.length === 0 && (
+              <div className="kcol-empty">{dragId ? "Arşivlemek için bırak" : query ? "Eşleşen yok" : "Arşiv boş. Kartları buraya sürükleyerek arşivleyebilirsin."}</div>
+            )}
+          </div>
+        </aside>
       </div>
       {renderPop()}
     </main>

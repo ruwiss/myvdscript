@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod cli;
 pub mod export;
 pub mod external;
 pub mod images;

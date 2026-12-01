@@ -1,12 +1,13 @@
 import { StyleReferencesEditor } from "./StyleReferencesEditor";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { api, onWhisperDownload, type WhisperProgress } from "../lib/api";
+import { api, CancelledError, onWhisperDownload, streamChat, type StreamHandle, type WhisperProgress } from "../lib/api";
+import { activeCli, aiReady as aiConfigured, CLI_OUTPUTS, CLI_PRESETS, IS_WINDOWS, mainModel, newCliProfile, SHELL_LABELS, type CliPreset } from "../lib/ai";
 import { modelInstalled, refreshWhisper, subscribeWhisper, whisperStatus, WHISPER_MODELS } from "../lib/stt";
 import { levelMeter, listMics, openMic } from "../lib/voiceAudio";
 import { FONT_OPTIONS, fontCss } from "../lib/fonts";
 import { DEFAULT_SETTINGS, DEFAULT_STAGES, DEFAULT_VOICE_KEYS, voiceKeys } from "../lib/settingsDefaults";
 import { comboFromEvent, prettyCombo } from "../lib/keys";
-import type { Settings, StageDef, StatsSource, SttEngine, VoiceKeyAction } from "../lib/types";
+import type { AiProvider, CliOutput, CliProfile, Settings, StageDef, StatsSource, SttEngine, VoiceKeyAction } from "../lib/types";
 
 interface Props {
   settings: Settings;
@@ -42,6 +43,11 @@ const PATHS: Record<string, string> = {
   reset: "M3 12a9 9 0 1 0 3-6.7M3 4v5h5",
   check: "M5 12.5l4.5 4.5L19 7.5",
   refresh: "M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4",
+  terminal: "M4 5h16v14H4zM8 10l3 2-3 2M13 15h3",
+  plus: "M12 5v14M5 12h14",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
+  play: "M7 5l12 7-12 7z",
+  stop: "M7 7h10v10H7z",
 };
 function Ico({ n, size = 16 }: { n: keyof typeof PATHS; size?: number }) {
   return (
@@ -52,7 +58,7 @@ function Ico({ n, size = 16 }: { n: keyof typeof PATHS; size?: number }) {
 }
 
 const SECTIONS: { id: Section; label: string; hint: string; keywords: string }[] = [
-  { id: "ai", label: "Yapay zekâ", hint: "Bağlantı ve modeller", keywords: "api adres anahtar key model sıcaklık temperature parça chunk openai openrouter deepseek ollama sağlayıcı bağlantı" },
+  { id: "ai", label: "Yapay zekâ", hint: "Bağlantı ve modeller", keywords: "api adres anahtar key model sıcaklık temperature parça chunk openai openrouter deepseek ollama sağlayıcı bağlantı cli abonelik claude code codex opencode gemini komut terminal" },
   { id: "speech", label: "Yazıya çevirme", hint: "Motor ve konuşma dili", keywords: "groq whisper yerel local model ses stt" },
   { id: "youtube", label: "YouTube", hint: "Oturum ve video istatistikleri", keywords: "altyazı çerez cookie firefox 403 429 izlenme yt-dlp api anahtar" },
   { id: "voice", label: "Ses kaydı", hint: "Mikrofon, dil, parçalar", keywords: "ses kayıt mikrofon kayıt parça dil gürültü yankı kazanç geri sayım boşluk seslendirme voice" },
@@ -589,6 +595,234 @@ function ChecklistEditor({ items, onChange }: { items: string[]; onChange: (v: s
   );
 }
 
+/** Virgülle ayrılmış model listesi: yazarken bozulmasın diye odaktan çıkınca kaydedilir. */
+function ModelListInput({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const joined = value.join(", ");
+  const [text, setText] = useState(joined);
+  useEffect(() => setText(joined), [joined]);
+  const commit = () => onChange(Array.from(new Set(text.split(/[,\n]/).map((m) => m.trim()).filter(Boolean))));
+  return (
+    <input
+      className="input mono"
+      spellCheck={false}
+      value={text}
+      placeholder="ör. sonnet, opus"
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+    />
+  );
+}
+
+type CliTest = { busy: boolean; text?: string; err?: string; ms?: number };
+
+/** Bilgisayardaki CLI araçlarıyla (abonelik) yapay zekâ: komut tanımları, kabuk, çıktı biçimi ve deneme. */
+function CliSettings({ s, onChange }: { s: Settings; onChange: (patch: Partial<Settings>) => void }) {
+  const [found, setFound] = useState<string[] | null>(null);
+  const [test, setTest] = useState<CliTest | null>(null);
+  const testRef = useRef<StreamHandle | null>(null);
+  const cur = activeCli(s);
+
+  useEffect(() => {
+    api.cliDetect().then(setFound).catch(() => setFound([]));
+    return () => testRef.current?.cancel();
+  }, []);
+  useEffect(() => {
+    testRef.current?.cancel();
+    setTest(null);
+  }, [cur?.id]);
+
+  const setProfiles = (list: CliProfile[], id = s.cliProfileId) => onChange({ cliProfiles: list, cliProfileId: id });
+  const patch = (p: Partial<CliProfile>) => cur && setProfiles(s.cliProfiles.map((x) => (x.id === cur.id ? { ...x, ...p } : x)), cur.id);
+  const add = (preset: CliPreset) => {
+    const p = newCliProfile(preset);
+    setProfiles([...s.cliProfiles, p], p.id);
+  };
+  const remove = () => {
+    if (!cur) return;
+    const rest = s.cliProfiles.filter((x) => x.id !== cur.id);
+    setProfiles(rest, rest[0]?.id ?? "");
+  };
+
+  const runTest = () => {
+    testRef.current?.cancel();
+    const t0 = performance.now();
+    setTest({ busy: true });
+    const h = streamChat({
+      ai: s,
+      model: mainModel(s),
+      system: "Kısa ve net yanıt ver.",
+      user: 'Bağlantı testi: yalnızca "Bağlantı tamam" yaz.',
+      temperature: 0,
+      onText: (t) => setTest({ busy: true, text: t }),
+    });
+    testRef.current = h;
+    h.done
+      .then((text) => setTest({ busy: false, text: text.trim(), ms: performance.now() - t0 }))
+      .catch((e) => {
+        if (!(e instanceof CancelledError)) setTest({ busy: false, err: e.message });
+      })
+      .finally(() => {
+        if (testRef.current === h) testRef.current = null;
+      });
+  };
+  const stopTest = () => {
+    testRef.current?.cancel();
+    setTest(null);
+  };
+
+  const ready = aiConfigured(s);
+  const installed = (p: CliPreset) => !!p.tool && !!found?.includes(p.tool);
+  const outputOf = (v: CliOutput) => CLI_OUTPUTS.find((o) => o.v === v);
+
+  return (
+    <>
+      <div className={"s-hero " + (ready ? "ok" : "warn")}>
+        <div className="s-hero-dot" />
+        <div className="s-hero-text">
+          <div className="s-hero-title">{cur && ready ? `${cur.name} kullanılıyor` : cur ? "Komut boş" : "Bir CLI komutu ekle"}</div>
+          <div className="s-hero-sub">
+            {cur
+              ? `${cur.model || "aracın varsayılan modeli"} · ${SHELL_LABELS[cur.shell]} · ${outputOf(cur.output)?.label}`
+              : "Claude Code, Codex, OpenCode, Gemini CLI ya da kendi komutun; mevcut aboneliğin kullanılır."}
+          </div>
+        </div>
+        {test?.busy ? (
+          <button className="btn" onClick={stopTest}>
+            <Ico n="stop" size={13} /> Durdur
+          </button>
+        ) : (
+          <button className="btn" disabled={!ready} onClick={runTest}>
+            <Ico n="play" size={13} /> Komutu dene
+          </button>
+        )}
+      </div>
+      {test && (
+        <div className={"s-cli-test" + (test.err ? " err" : "")}>
+          {test.err ? (
+            <span>{test.err}</span>
+          ) : test.busy && !test.text ? (
+            <span className="muted">Komut çalışıyor… (araç ilk açılışta birkaç saniye sürebilir)</span>
+          ) : (
+            <>
+              <span>{test.text || "(boş yanıt)"}</span>
+              {test.ms != null && <span className="muted tnum">{(test.ms / 1000).toLocaleString("tr-TR", { maximumFractionDigits: 1 })} sn</span>}
+            </>
+          )}
+        </div>
+      )}
+
+      <Card title="Komutlar" hint="Birden fazla komut tanımlayıp aralarında geçiş yapabilirsin. Seçili olan tüm AI işlerinde kullanılır.">
+        {s.cliProfiles.length > 0 && (
+          <div className="s-cli-list" role="radiogroup">
+            {s.cliProfiles.map((p) => (
+              <button
+                key={p.id}
+                role="radio"
+                aria-checked={p.id === cur?.id}
+                className={"s-cli-item" + (p.id === cur?.id ? " on" : "")}
+                onClick={() => onChange({ cliProfileId: p.id })}
+              >
+                <Ico n="terminal" size={15} />
+                <span className="s-cli-name">{p.name || "Adsız komut"}</span>
+                <code className="s-cli-cmd">{p.command || "komut girilmedi"}</code>
+                {p.id === cur?.id && <Ico n="check" size={14} />}
+              </button>
+            ))}
+          </div>
+        )}
+        <Row label="Ekle" desc="Hazır bir aracı seç ya da kendi komutunu yaz. Yeşil nokta: araç bu bilgisayarda bulundu." wide>
+          <div className="s-chips">
+            {CLI_PRESETS.map((p) => (
+              <button
+                key={p.key}
+                className="s-chip-btn s-cli-add"
+                onClick={() => add(p)}
+                title={p.tool ? (installed(p) ? `${p.tool} yüklü` : `${p.tool} PATH'te bulunamadı`) : "Kendi komutunu yaz"}
+              >
+                <Ico n="plus" size={12} /> {p.profile.name}
+                {installed(p) && <i className="s-dot" />}
+              </button>
+            ))}
+          </div>
+        </Row>
+      </Card>
+
+      {cur && (
+        <Card title="Seçili komut">
+          <Row label="Ad" wide>
+            <input className="input" value={cur.name} onChange={(e) => patch({ name: e.target.value })} placeholder="ör. Codex (Gemini)" />
+          </Row>
+          <Row
+            label="Komut"
+            desc={
+              <>
+                İstem standart girdiden verilir. Yer tutucular: <code>{"{model}"}</code> seçili model, <code>{"{system_file}"}</code> sistem istemi dosyası (yoksa istem
+                metninin başına eklenir), <code>{"{prompt_file}"}</code> istem dosyası (varsa standart girdi kullanılmaz). Köşeli parantez içi model seçilmediyse atlanır:{" "}
+                <code>{"[-m {model}]"}</code>
+              </>
+            }
+            wide
+          >
+            <textarea
+              className="input mono s-cli-input"
+              rows={3}
+              spellCheck={false}
+              value={cur.command}
+              onChange={(e) => patch({ command: e.target.value })}
+              placeholder="ör. lg cx --no-bypass [-m {model}] -- exec --skip-git-repo-check --ephemeral -s read-only --json -"
+            />
+          </Row>
+          <Row
+            label="Kabuk"
+            desc={
+              IS_WINDOWS
+                ? "cmd hızlı başlar. PowerShell profilini yükler; profilde tanımladığın işlev ve takma adlar da çalışır."
+                : "sh hızlı başlar. Kullanıcı kabuğu ($SHELL) .zshrc/.bashrc dosyalarını yükler; takma ad ve işlevlerin de çalışır."
+            }
+          >
+            <Segmented<CliProfile["shell"]>
+              value={cur.shell}
+              options={[
+                { v: "system", label: SHELL_LABELS.system },
+                { v: "profile", label: SHELL_LABELS.profile },
+              ]}
+              onChange={(v) => patch({ shell: v })}
+            />
+          </Row>
+          <Row label="Çıktı biçimi" desc={`Yanıtın nasıl okunacağı. ${outputOf(cur.output)?.hint ?? ""}`}>
+            <select className="input" value={cur.output} onChange={(e) => patch({ output: e.target.value as CliOutput })}>
+              {CLI_OUTPUTS.map((o) => (
+                <option key={o.v} value={o.v}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row label="Metin işleme modeli" desc="Boş bırakırsan aracın kendi varsayılan modeli kullanılır." wide>
+            <ModelPicker value={cur.model} models={cur.models} onChange={(v) => patch({ model: v.trim() })} placeholder="(aracın varsayılan modeli)" />
+          </Row>
+          <Row label="Açıklama ve sohbet modeli" desc="Boşsa metin işleme modeli kullanılır." wide>
+            <ModelPicker value={cur.insightModel} models={cur.models} onChange={(v) => patch({ insightModel: v.trim() })} placeholder="(metin işleme modeliyle aynı)" />
+          </Row>
+          <Row label="Model listesi" desc="Seçicilerde önerilecek modeller; virgülle ayır." wide>
+            <ModelListInput value={cur.models} onChange={(models) => patch({ models })} />
+          </Row>
+          <div className="s-cli-foot">
+            <span className="muted">
+              Komut her istekte boş bir geçici klasörde çalışır. Altyazılar dış kaynaklı metin olduğundan aracı salt okunur ya da araçsız kipte çalıştır (Codex:{" "}
+              <code>-s read-only</code>, lg: <code>--no-bypass</code>).
+            </span>
+            <button className="btn small ghost danger" onClick={remove}>
+              <Ico n="trash" size={12} /> Komutu sil
+            </button>
+          </div>
+        </Card>
+      )}
+    </>
+  );
+}
+
 export function SettingsDialog({ settings: s, initialSection = "ai", models, hasKey, hasGroqKey, hasYoutubeKey, onChange, onModels, onKeyChanged, onGroqKeyChanged, onYoutubeKeyChanged, onClose }: Props) {
   const [section, setSection] = useState<Section>(initialSection);
   const [query, setQuery] = useState("");
@@ -744,7 +978,8 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
     );
   };
 
-  const aiReady = hasKey && !!s.model;
+  const cliMode = s.aiProvider === "cli";
+  const aiReady = cliMode ? aiConfigured(s) : hasKey && !!s.model;
   const whisper = useSyncExternalStore(subscribeWhisper, whisperStatus);
   const speechReady = s.sttEngine === "local" ? !!whisper && modelInstalled(s.whisperModel) : hasGroqKey;
   const navState: Record<Section, "ok" | "warn" | null> = {
@@ -757,7 +992,7 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
     look: null,
   };
   const navTitle: Record<Section, string> = {
-    ai: aiReady ? "Hazır" : !hasKey ? "API anahtarı girilmedi" : "Model seçilmedi",
+    ai: aiReady ? "Hazır" : cliMode ? "CLI komutu tanımlanmadı" : !hasKey ? "API anahtarı girilmedi" : "Model seçilmedi",
     speech: s.sttEngine === "local" ? (speechReady ? "Yerel Whisper hazır" : "Yerel model indirilmedi") : hasGroqKey ? "Groq anahtarı kayıtlı" : "Groq anahtarı yok",
     voice: "",
     home: "",
@@ -769,56 +1004,75 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
   const body: Record<Section, ReactNode> = {
     ai: (
       <>
-        <div className={"s-hero " + (aiReady ? "ok" : "warn")}>
-          <div className="s-hero-dot" />
-          <div className="s-hero-text">
-            <div className="s-hero-title">{aiReady ? "Yapay zekâ hazır" : !hasKey ? "API anahtarı gerekli" : "Bir model seçin"}</div>
-            <div className="s-hero-sub">
-              {hostOf(s.baseUrl)}
-              {s.model ? ` · ${s.model}` : ""}
-              {models.length ? ` · ${models.length} model listelendi` : ""}
-            </div>
-          </div>
-          <button className="btn" disabled={busy} onClick={fetchModels}>
-            <Ico n="refresh" size={14} /> {busy ? "Bağlanıyor…" : "Bağlantıyı test et"}
-          </button>
+        <div className="s-mode">
+          <Segmented<AiProvider>
+            value={s.aiProvider}
+            options={[
+              { v: "api", label: "API anahtarı" },
+              { v: "cli", label: "CLI aboneliği" },
+            ]}
+            onChange={(v) => onChange({ aiProvider: v })}
+          />
+          <span className="muted">
+            {cliMode ? "Claude Code, Codex gibi araçlar bu bilgisayarda çalışır; mevcut aboneliğin kullanılır." : "OpenAI uyumlu bir sunucuya API anahtarı ve adresle bağlanılır."}
+          </span>
         </div>
-        <Status msg={msg} />
-
-        <Card title="Bağlantı" hint="OpenAI uyumlu herhangi bir sunucu kullanılabilir.">
-          <Row label="Sağlayıcı" desc="Hızlı seçim; adres aşağıda düzenlenebilir." wide>
-            <div className="s-chips">
-              {PROVIDERS.map((p) => (
-                <button key={p.name} className={"s-chip-btn" + (sameUrl(s.baseUrl, p.url) ? " on" : "")} onClick={() => onChange({ baseUrl: p.url })}>
-                  {p.name}
-                </button>
-              ))}
+        {cliMode ? (
+          <CliSettings s={s} onChange={onChange} />
+        ) : (
+          <>
+            <div className={"s-hero " + (aiReady ? "ok" : "warn")}>
+              <div className="s-hero-dot" />
+              <div className="s-hero-text">
+                <div className="s-hero-title">{aiReady ? "Yapay zekâ hazır" : !hasKey ? "API anahtarı gerekli" : "Bir model seçin"}</div>
+                <div className="s-hero-sub">
+                  {hostOf(s.baseUrl)}
+                  {s.model ? ` · ${s.model}` : ""}
+                  {models.length ? ` · ${models.length} model listelendi` : ""}
+                </div>
+              </div>
+              <button className="btn" disabled={busy} onClick={fetchModels}>
+                <Ico n="refresh" size={14} /> {busy ? "Bağlanıyor…" : "Bağlantıyı test et"}
+              </button>
             </div>
-          </Row>
-          <Row label="API adresi" wide>
-            <input className="input mono" spellCheck={false} value={s.baseUrl} onChange={(e) => onChange({ baseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
-          </Row>
-          <Row
-            label="API anahtarı"
-            desc="Windows Kimlik Bilgisi Yöneticisi'nde saklanır; yerel sunucularda gerekmeyebilir."
-            aside={hasKey && <span className="s-pill ok">kayıtlı</span>}
-            wide
-          >
-            <KeyInput saved={hasKey} placeholder="sk-…" onSave={saveKey} />
-          </Row>
-        </Card>
+            <Status msg={msg} />
 
-        <Card title="Modeller">
-          <Row label="Metin işleme" desc="Altyazıyı Türkçe anlatıma çeviren model." wide>
-            <ModelPicker value={s.model} models={models} onChange={(v) => onChange({ model: v })} />
-          </Row>
-          <Row label="Açıklama" desc="Seçili ifadeyi açıklar; boşsa metin işleme modeli kullanılır." wide>
-            <ModelPicker value={s.insightModel} models={models} onChange={(v) => onChange({ insightModel: v })} placeholder="(metin işleme modeliyle aynı)" />
-          </Row>
-        </Card>
+            <Card title="Bağlantı" hint="OpenAI uyumlu herhangi bir sunucu kullanılabilir.">
+              <Row label="Sağlayıcı" desc="Hızlı seçim; adres aşağıda düzenlenebilir." wide>
+                <div className="s-chips">
+                  {PROVIDERS.map((p) => (
+                    <button key={p.name} className={"s-chip-btn" + (sameUrl(s.baseUrl, p.url) ? " on" : "")} onClick={() => onChange({ baseUrl: p.url })}>
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row label="API adresi" wide>
+                <input className="input mono" spellCheck={false} value={s.baseUrl} onChange={(e) => onChange({ baseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
+              </Row>
+              <Row
+                label="API anahtarı"
+                desc="Windows Kimlik Bilgisi Yöneticisi'nde saklanır; yerel sunucularda gerekmeyebilir."
+                aside={hasKey && <span className="s-pill ok">kayıtlı</span>}
+                wide
+              >
+                <KeyInput saved={hasKey} placeholder="sk-…" onSave={saveKey} />
+              </Row>
+            </Card>
+
+            <Card title="Modeller">
+              <Row label="Metin işleme" desc="Altyazıyı Türkçe anlatıma çeviren model." wide>
+                <ModelPicker value={s.model} models={models} onChange={(v) => onChange({ model: v })} />
+              </Row>
+              <Row label="Açıklama" desc="Seçili ifadeyi açıklar; boşsa metin işleme modeli kullanılır." wide>
+                <ModelPicker value={s.insightModel} models={models} onChange={(v) => onChange({ insightModel: v })} placeholder="(metin işleme modeliyle aynı)" />
+              </Row>
+            </Card>
+          </>
+        )}
 
         <Card title="Davranış">
-          {range("temperature", "Sıcaklık", 0, 1.5, 0.05, (v) => v.toFixed(2), <span className="s-scale"><span>Tutarlı</span><span>Yaratıcı</span></span>)}
+          {!cliMode && range("temperature", "Sıcaklık", 0, 1.5, 0.05, (v) => v.toFixed(2), <span className="s-scale"><span>Tutarlı</span><span>Yaratıcı</span></span>)}
           {range("chunkChars", "Parça boyutu", 2000, 20000, 500, (v) => `${v.toLocaleString("tr-TR")} karakter`, "Altyazı bu uzunlukta parçalar halinde işlenir. Büyük parça daha az istek, küçük parça daha az kesinti demektir.")}
         </Card>
       </>

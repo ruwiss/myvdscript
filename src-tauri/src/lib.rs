@@ -3,7 +3,7 @@ mod http;
 mod store;
 mod ytdlp;
 
-use commands::{ai, export, external, images, projects, settings, stt, transcript, tts, videos, voice, whisper};
+use commands::{ai, cli, export, external, images, projects, settings, stt, transcript, tts, videos, voice, whisper};
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,6 +77,8 @@ pub fn run() {
             ai::list_models,
             ai::ai_stream,
             ai::ai_cancel,
+            cli::cli_stream,
+            cli::cli_detect,
             tts::tts,
             transcript::video_meta,
             transcript::video_stream_url,

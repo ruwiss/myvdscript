@@ -10,6 +10,7 @@ import type { ChatMessage, Insight, ProcState, Project, SentenceMark, Segment, S
 import { getVideoState, playAt, subscribeVideo, videoIdOf } from "../lib/youtube";
 import { ChatPanel } from "./ChatPanel";
 import { PromptDialog } from "./Dialogs";
+import { aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
 import { InsightCard } from "./InsightCard";
 import { TextEditDialog } from "./TextEditDialog";
 import { SpeakIcon } from "./SpeakIcon";
@@ -339,7 +340,7 @@ export function LeftPane({
       const sourceId = source.id;
       runRef.current?.cancel();
       const h = streamChat({
-        baseUrl: settings.baseUrl,
+        ai: settings,
         model,
         system: settings.insightPrompt,
         user: buildInsightMessage(insight.quote, context),
@@ -364,7 +365,7 @@ export function LeftPane({
 
   const explain = () => {
     if (!sel) return;
-    if (!settings.model) return onToast("Önce Ayarlar'dan bir model seçin", "error");
+    if (!aiReady(settings)) return onToast(aiNotReadyMsg(settings), "error");
     const insight: Insight = {
       id: crypto.randomUUID(),
       segmentId: sel.segmentId,
@@ -379,7 +380,7 @@ export function LeftPane({
     setActiveId(insight.id);
     window.getSelection()?.removeAllRanges();
     setSel(null);
-    runInsight(insight, settings.insightModel || settings.model, sel.context);
+    runInsight(insight, insightModelOf(settings), sel.context);
   };
 
   const toggleChat = (open = !chatOpen) => {
@@ -862,7 +863,7 @@ export function LeftPane({
           insight={active}
           anchor={anchorRect}
           models={models}
-          defaultModel={settings.insightModel || settings.model}
+          defaultModel={insightModelOf(settings)}
           live={live && live.id === active.id ? live : null}
           onClose={closeCard}
           onDelete={() => removeInsight(active.id)}

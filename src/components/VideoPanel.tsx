@@ -5,6 +5,7 @@ import { buildChapterMessage, CHAPTER_PROMPT, parseChapterTitles, sameTitles } f
 import { translatedSentenceAt } from "../lib/segmentParser";
 import type { Segment, Settings } from "../lib/types";
 import { attachFrame, getVideoState, pauseVideo, playAt, resumeVideo, seekTo, setRate, setVolume, subscribeVideo, toggleMute, videoIdOf } from "../lib/youtube";
+import { activeCli, aiReady, insightModelOf } from "../lib/ai";
 import { FrameViewer } from "./FrameViewer";
 import { claimKeys } from "../lib/keyScope";
 
@@ -167,12 +168,12 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
   const onChTrRef = useRef(onChaptersTr);
   onChTrRef.current = onChaptersTr;
   useEffect(() => {
-    if (!chapterTitles.length || trTitles || !settings.model) return;
+    if (!chapterTitles.length || trTitles || !aiReady(settings)) return;
     let alive = true;
     setChTrBusy(true);
     const h = streamChat({
-      baseUrl: settings.baseUrl,
-      model: settings.insightModel || settings.model,
+      ai: settings,
+      model: insightModelOf(settings),
       system: CHAPTER_PROMPT,
       user: buildChapterMessage(chapterTitles),
       temperature: 0.2,
@@ -189,7 +190,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
       h.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapterTitles, !!trTitles, settings.model, settings.insightModel, settings.baseUrl]);
+  }, [chapterTitles, !!trTitles, aiReady(settings), insightModelOf(settings), settings.aiProvider, settings.baseUrl, activeCli(settings)?.command]);
 
   // Tam ekran: video kutusu pencereyi kaplar ve pencere de tam ekran olur (iframe yeniden yüklenmez).
   useEffect(() => {

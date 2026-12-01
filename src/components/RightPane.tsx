@@ -19,6 +19,7 @@ import { MarkdownEnter } from "./mdShortcuts";
 import { ImageViewer } from "./ImageViewer";
 import { ConfirmDialog } from "./Dialogs";
 import { SpeakIcon } from "./SpeakIcon";
+import { aiNotReadyMsg, aiReady } from "../lib/ai";
 import { TimedPane } from "./TimedPane";
 import { VoicePane } from "./VoicePane";
 import { fmtDur } from "../lib/voice";
@@ -264,8 +265,8 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
 
   /** Zamanlı metni AI'a zamanlarıyla gönderir; yanlış kelime önerilerini belgeye ekler. */
   const runCheck = async (doc: TimedDoc) => {
-    if (!settings.model) {
-      onToast("AI kelime kontrolü için Ayarlar'dan bir model seçin", "error");
+    if (!aiReady(settings)) {
+      onToast(`AI kelime kontrolü için: ${aiNotReadyMsg(settings).toLocaleLowerCase("tr")}`, "error");
       return;
     }
     setChecking({ done: 0, total: 1 });
@@ -297,7 +298,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
     const meta = project.imageMeta;
     const r = placeScriptItems(doc, editorDoc, meta);
     const placed = r.images + r.notes;
-    const willRefine = r.approx.length > 0 && !!settings.model;
+    const willRefine = r.approx.length > 0 && aiReady(settings);
     const what = [r.images ? `${r.images} resim` : "", r.notes ? `${r.notes} not` : ""].filter(Boolean).join(" ve ");
     const summary = !placed
       ? ""

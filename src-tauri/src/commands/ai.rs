@@ -13,19 +13,19 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const NON_STREAM_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
-pub struct AiState(Mutex<HashMap<String, JoinHandle<()>>>);
+pub struct AiState(pub(crate) Mutex<HashMap<String, JoinHandle<()>>>);
 
 #[derive(Serialize, Clone)]
-struct AiEvent {
-    kind: &'static str, // delta | done | error
-    text: String,
+pub(crate) struct AiEvent {
+    pub kind: &'static str, // delta | reset | done | error
+    pub text: String,
 }
 
 /// Sohbet geçmişindeki tek bir mesaj (yalnızca "user" ya da "assistant").
 #[derive(Deserialize, Clone)]
 pub struct ChatMsg {
-    role: String,
-    content: String,
+    pub role: String,
+    pub content: String,
 }
 
 /// Sistem istemi, (varsa) önceki sohbet ve son kullanıcı mesajından istek gövdesindeki mesaj listesini kurar.

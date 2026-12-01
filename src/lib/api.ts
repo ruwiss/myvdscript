@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { activeCli } from "./ai";
 import type { CheckItem, Project, ProjectMeta, Settings, SttEngine, VideoStat } from "./types";
 
 export interface Transcript {
@@ -109,6 +110,8 @@ export const api = {
   setYoutubeKey: (key: string) => invoke<void>("set_youtube_key", { key }),
   testYoutubeKey: () => invoke<void>("test_youtube_key"),
   listModels: (baseUrl: string) => invoke<string[]>("list_models", { baseUrl }),
+  /** PATH'te bulunan bilinen CLI araçları (claude, codex, opencode, gemini). */
+  cliDetect: () => invoke<string[]>("cli_detect"),
   saveVoiceTake: (projectId: string, bytes: Uint8Array, ext: string) =>
     invoke<{ file: string }>("save_voice_take", bytes, { headers: { "x-project": projectId, "x-ext": ext } }),
   readVoiceTake: (projectId: string, file: string) => invoke<ArrayBuffer>("read_voice_take", { projectId, file }),
@@ -120,6 +123,9 @@ export const api = {
     invoke<void>("save_binary_file", bytes, { headers: { "x-path": encodeURIComponent(path) } }),
 };
 
+/** streamChat'in hangi yoldan (API / CLI) gideceğini belirleyen ayarlar. */
+export type AiTarget = Pick<Settings, "aiProvider" | "baseUrl" | "cliProfiles" | "cliProfileId">;
+
 export interface StreamHandle {
   done: Promise<string>;
   cancel: () => void;
@@ -127,7 +133,8 @@ export interface StreamHandle {
 
 /** Yapay zekâ yanıtını akıtır; onText her delta'da toplanan metni verir. */
 export function streamChat(opts: {
-  baseUrl: string;
+  /** Ayarlar: API adresi ya da etkin CLI profili buradan alınır. */
+  ai: AiTarget;
   model: string;
   system: string;
   user: string;
@@ -149,6 +156,10 @@ export function streamChat(opts: {
       if (kind === "delta") {
         full += text;
         opts.onText?.(full);
+      } else if (kind === "reset") {
+        // CLI son yanıtı kesinleştirdi (araç kullanımı sırasındaki ara metinlerin yerine geçer).
+        full = text;
+        opts.onText?.(full);
       } else if (kind === "done") {
         unlisten?.();
         resolve(full);
@@ -159,15 +170,28 @@ export function streamChat(opts: {
     });
     if (cancelled) return;
     try {
-      await invoke("ai_stream", {
-        requestId,
-        baseUrl: opts.baseUrl,
-        model: opts.model,
-        system: opts.system,
-        user: opts.user,
-        temperature: opts.temperature,
-        history: opts.history ?? null,
-      });
+      const cli = activeCli(opts.ai);
+      if (opts.ai.aiProvider === "cli") {
+        if (!cli) throw new Error("CLI komutu tanımlanmadı. Ayarlar → Yapay zekâ bölümünden ekleyin.");
+        await invoke("cli_stream", {
+          requestId,
+          spec: { command: cli.command, shell: cli.shell, output: cli.output },
+          model: opts.model,
+          system: opts.system,
+          user: opts.user,
+          history: opts.history ?? null,
+        });
+      } else {
+        await invoke("ai_stream", {
+          requestId,
+          baseUrl: opts.ai.baseUrl,
+          model: opts.model,
+          system: opts.system,
+          user: opts.user,
+          temperature: opts.temperature,
+          history: opts.history ?? null,
+        });
+      }
     } catch (err) {
       unlisten?.();
       reject(new Error(String(err)));

@@ -1,3 +1,4 @@
+import { mainModel } from "./ai";
 import { streamChat } from "./api";
 import { fmtTime, newId, wordNumbers } from "./timed";
 import type { ImageMeta, Settings, TimedDoc, TimedItem } from "./types";
@@ -430,8 +431,8 @@ export async function refineWithAI(
     const group = groups[g];
     try {
       const text = await streamChat({
-        baseUrl: s.baseUrl,
-        model: s.model,
+        ai: s,
+        model: mainModel(s),
         system: PLACE_PROMPT,
         user: buildPlaceRequest(group, tokens, spoken, meta),
         temperature: 0,

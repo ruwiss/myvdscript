@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { streamChat } from "../lib/api";
+import { activeCli, aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
 import { buildChatSystem, chatHistory, chatUserText } from "../lib/chat";
 import type { ChatMessage, Segment, Settings } from "../lib/types";
 import { Markdown } from "./Markdown";
@@ -22,8 +23,12 @@ interface Props {
 
 /** Kaynak metin bağlamında, seçilen modelle çok turlu soru-cevap. */
 export function ChatPanel({ title, segments, messages, settings, models, quote, onClearQuote, onChange, onClose, onToast }: Props) {
-  const fallback = settings.insightModel || settings.model;
-  const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) || fallback);
+  const fallback = insightModelOf(settings);
+  // API ve her CLI profili için seçilen sohbet modeli ayrı hatırlanır.
+  const cli = activeCli(settings);
+  const modelKey = cli ? `${MODEL_KEY}:${cli.id}` : MODEL_KEY;
+  const [model, setModel] = useState(() => localStorage.getItem(modelKey) || fallback);
+  useEffect(() => setModel(localStorage.getItem(modelKey) || fallback), [modelKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [input, setInput] = useState("");
   const [live, setLive] = useState<{ text: string; error?: string } | null>(null);
   const runRef = useRef<{ cancel: () => void } | null>(null);
@@ -89,7 +94,7 @@ export function ChatPanel({ title, segments, messages, settings, models, quote, 
 
   const pickModel = (m: string) => {
     setModel(m);
-    localStorage.setItem(MODEL_KEY, m);
+    localStorage.setItem(modelKey, m);
   };
 
   const busy = !!live && !live.error;
@@ -97,12 +102,12 @@ export function ChatPanel({ title, segments, messages, settings, models, quote, 
   /** `before` önceki mesajlar, `ask` cevaplanacak kullanıcı mesajı (listede zaten var). */
   const run = (before: ChatMessage[], ask: ChatMessage) => {
     const useModel = model || fallback;
-    if (!useModel) return onToast("Önce Ayarlar'dan bir model seçin", "error");
+    if (!aiReady(settings)) return onToast(aiNotReadyMsg(settings), "error");
     runRef.current?.cancel();
     stickRef.current = true;
     jumpRef.current = true;
     const h = streamChat({
-      baseUrl: settings.baseUrl,
+      ai: settings,
       model: useModel,
       system: buildChatSystem(title, segments),
       history: chatHistory(before),

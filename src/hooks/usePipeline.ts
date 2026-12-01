@@ -15,6 +15,7 @@ import {
   titleFromText,
   withPastedText,
 } from "../lib/sources";
+import { aiNotReadyMsg, aiReady, mainModel } from "../lib/ai";
 import type { Project, ProcState, Segment, Settings } from "../lib/types";
 
 export const IDLE: ProcState = { running: false, phase: null, progress: null, error: null, live: null, sourceId: null, projectId: null, resumable: false };
@@ -130,8 +131,8 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     async (pid: string, sourceId: string, text: string, o: { label: string; resume?: Resumable }) => {
       const s: Settings = settingsRef.current;
       if (!o.resume) {
-        if (!s.model) {
-          setProc({ ...IDLE, sourceId, projectId: pid, error: "Önce Ayarlar'dan bir model seçin." });
+        if (!aiReady(s)) {
+          setProc({ ...IDLE, sourceId, projectId: pid, error: `${aiNotReadyMsg(s)}.` });
           openSettings();
           return;
         }
@@ -264,11 +265,11 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       const src = activeSource(p);
       if (!src.segments.length) return;
       const cfg = settingsRef.current;
-      if (!cfg.model) { openSettings(); return; }
+      if (!aiReady(cfg)) { openSettings(); return; }
       resumeRef.current = null;
       setProc({ ...IDLE, running: true, phase: "ai", progress: { done: 0, total: 1 }, sourceId: src.id, projectId: p.id });
       const handle = streamChat({
-        baseUrl: cfg.baseUrl, model: cfg.model, temperature: cfg.temperature,
+        ai: cfg, model: mainModel(cfg), temperature: cfg.temperature,
         system: EDIT_SYSTEM_PROMPT,
         user: buildEditMessage(segmentsToMarkdown(src.segments), src.transcriptRaw, prompt),
         onText: () => {},

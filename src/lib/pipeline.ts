@@ -2,6 +2,7 @@ import { streamChat, type StreamHandle } from "./api";
 import { buildStyleSystemPrompt } from "./styleReferences";
 import { buildChunkMessage } from "./prompts";
 import { chunkText, parseSegments } from "./segmentParser";
+import { mainModel } from "./ai";
 import type { Segment, Settings } from "./types";
 
 export interface Progress {
@@ -86,8 +87,8 @@ export function processTranscript(
           if (cancelled) throw new Error(CANCEL_MSG);
           try {
             current = deps.chat({
-              baseUrl: cfg.baseUrl,
-              model: cfg.model,
+              ai: cfg,
+              model: mainModel(cfg),
               system,
               user: buildChunkMessage(chunks[i], prevTitle, i, chunks.length),
               temperature: cfg.temperature,

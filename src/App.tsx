@@ -27,6 +27,7 @@ import { disfluentWords } from "./lib/disfluency";
 import type { ChatMessage, ImageMeta, Insight, Settings, TimedDoc, VoiceTake } from "./lib/types";
 import { videoIdOf } from "./lib/youtube";
 import { DEFAULT_SETTINGS } from "./lib/settingsDefaults";
+import { aiSummary, modelChoices, normalizeCli } from "./lib/ai";
 
 const DEFAULTS = DEFAULT_SETTINGS;
 const CLEANUP_SNOOZE_KEY = "sa.cleanupSnoozedUntil";
@@ -140,7 +141,7 @@ export default function App() {
   useEffect(() => {
     (async () => {
       const loaded = await api.loadSettings();
-      const s: Settings = { ...DEFAULTS, ...loaded };
+      const s: Settings = normalizeCli({ ...DEFAULTS, ...loaded });
       if (!Array.isArray(s.stages) || !s.stages.length) s.stages = DEFAULTS.stages;
       else s.stages = migrateStages(s.stages);
       if (!Array.isArray(s.defaultChecklist)) s.defaultChecklist = DEFAULTS.defaultChecklist;
@@ -449,7 +450,7 @@ export default function App() {
             <LeftPane
               project={project}
               settings={settings}
-              models={models}
+              models={modelChoices(settings, models)}
               proc={pipe.proc}
               queued={pipe.queue.some((j) => j.sourceId === source.id)}
               onDequeue={() => pipe.dequeue(source.id)}
@@ -536,7 +537,7 @@ export default function App() {
 
       <footer className="statusbar">
         <span className="muted">
-          {settings.model ? `Model: ${settings.model}` : "Model seçilmedi"} · Ctrl+K proje · Ctrl+H ana sayfa · Ctrl+Shift+C kopyala
+          {aiSummary(settings)} · Ctrl+K proje · Ctrl+H ana sayfa · Ctrl+Shift+C kopyala
         </span>
         <span className="spacer" />
         {showProject && (

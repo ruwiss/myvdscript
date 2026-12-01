@@ -211,7 +211,32 @@ export interface StyleReference {
   enabled: boolean;
 }
 
+/** Yapay zekâya erişim: API anahtarı ile OpenAI uyumlu sunucu ya da bilgisayardaki bir CLI aracı (abonelik). */
+export type AiProvider = "api" | "cli";
+/** CLI çıktısının nasıl okunacağı. */
+export type CliOutput = "text" | "claude" | "codex" | "opencode" | "gemini";
+
+/** Kullanıcının tanımladığı CLI komutu (ör. Claude Code, Codex ya da "lg cx …" gibi özel bir komut). */
+export interface CliProfile {
+  id: string;
+  name: string;
+  /** Komut şablonu: {model}, {system_file}, {prompt_file}; [ … ] içindeki bölüm, yer tutucusu boşsa atlanır. */
+  command: string;
+  /** "system": Windows'ta cmd, macOS/Linux'ta /bin/sh. "profile": Windows'ta PowerShell, macOS/Linux'ta kullanıcının $SHELL'i (takma ad ve işlevler çalışır). */
+  shell: "system" | "profile";
+  output: CliOutput;
+  /** Model listesi önerileri (seçicilerde gösterilir). */
+  models: string[];
+  /** Metin işleme modeli; boşsa aracın varsayılanı. */
+  model: string;
+  /** Açıklama/sohbet modeli; boşsa metin işleme modeli. */
+  insightModel: string;
+}
+
 export interface Settings {
+  aiProvider: AiProvider;
+  cliProfiles: CliProfile[];
+  cliProfileId: string;
   styleEnabled: boolean;
   styleReferences: StyleReference[];
   baseUrl: string;
