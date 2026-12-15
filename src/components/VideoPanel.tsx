@@ -27,8 +27,10 @@ function Icon({ d, w = 2, fill = false }: { d: string; w?: number; fill?: boolea
   );
 }
 
-/** Ses düğmesi: tıklayınca sessiz/sesli; üstüne gelince yanında ses çubuğu açılır. */
-function VolumeControl({ volume, muted, disabled }: { volume: number; muted: boolean; disabled?: boolean }) {
+/** Ses düğmesi: tıklayınca ses açılır penceresini açar/kapatır; üstüne gelince açılmaz. */
+export function VolumeControl({ volume, muted, disabled }: { volume: number; muted: boolean; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const v = muted ? 0 : volume;
   const icon =
     v === 0
@@ -36,30 +38,71 @@ function VolumeControl({ volume, muted, disabled }: { volume: number; muted: boo
       : v < 50
         ? "M11 5 6 9H2v6h4l5 4V5ZM15.5 8.5a5 5 0 0 1 0 7"
         : "M11 5 6 9H2v6h4l5 4V5ZM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14";
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+
   return (
-    <div className={"vp-vol" + (disabled ? " off" : "")}>
+    <div ref={rootRef} className={"vp-vol" + (disabled ? " off" : "") + (open ? " open" : "")}>
       <button
-        className="vp-btn"
-        onClick={toggleMute}
+        type="button"
+        className={"vp-btn" + (open ? " open" : "")}
+        onClick={() => setOpen((o) => !o)}
         disabled={disabled}
-        title={v === 0 ? "Sesi aç" : "Sesi kapat"}
-        aria-label={v === 0 ? "Sesi aç" : "Sesi kapat"}
+        title={v === 0 ? "Ses kapalı (0%)" : `Ses (${v}%)`}
+        aria-label="Ses ayarları"
+        aria-haspopup="dialog"
+        aria-expanded={open}
       >
         <Icon d={icon} />
       </button>
-      <input
-        type="range"
-        className="vp-vol-range"
-        aria-label="Ses seviyesi"
-        title={`Ses: ${v}%`}
-        min={0}
-        max={100}
-        step={1}
-        value={v}
-        disabled={disabled}
-        style={{ "--p": `${v}%` } as React.CSSProperties}
-        onChange={(e) => setVolume(Number(e.target.value))}
-      />
+      {open && !disabled && (
+        <div className="vp-vol-pop" role="dialog" aria-label="Ses kontrolü">
+          <button
+            type="button"
+            className={"vp-vol-mute" + (v === 0 ? " muted" : "")}
+            onClick={toggleMute}
+            title={v === 0 ? "Sesi aç" : "Sesi kapat"}
+            aria-label={v === 0 ? "Sesi aç" : "Sesi kapat"}
+            aria-pressed={v === 0}
+          >
+            <Icon d={icon} />
+          </button>
+          <input
+            type="range"
+            className="vp-vol-range"
+            aria-label="Ses seviyesi"
+            title={`Ses: ${v}%`}
+            min={0}
+            max={100}
+            step={1}
+            value={v}
+            style={{ "--p": `${v}%` } as React.CSSProperties}
+            onChange={(e) => setVolume(Number(e.target.value))}
+          />
+          <span className="vp-vol-pct">{v}%</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -119,7 +162,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
   const showTr = cueLang === "tr" && hasTr;
   const [fs, setFs] = useState(false);
   const [chTrBusy, setChTrBusy] = useState(false);
-  const vs = useSyncExternalStore(subscribeVideo, getVideoState);
+  const vs = useSyncExternalStore(subscribeVideo, getVideoState, getVideoState);
   const cues = useMemo(() => parseCues(transcriptRaw), [transcriptRaw]);
   const overlayRef = useRef<HTMLDivElement>(null);
   const hoverRef = useRef(false);
@@ -415,9 +458,6 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
             <button className="vp-btn" onClick={openShot} disabled={!ready} title="Bu anın karesini tam ekran göster (ekran görüntüsü için)" aria-label="Kareyi tam ekran göster">
               <Icon d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3ZM12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" />
             </button>
-            <button className="vp-btn" onClick={() => setFs(true)} disabled={!ready} title="Videoyu tam ekran izle (Esc ile çık)" aria-label="Tam ekran">
-              <Icon d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3" />
-            </button>
             <button className="vp-btn" onClick={openOnYoutube} title="Videoyu bu andan YouTube'da (tarayıcıda) aç" aria-label="YouTube'da aç">
               <Icon d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
             </button>
@@ -447,6 +487,9 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
                 </div>
               )}
             </div>
+            <button className="vp-btn" onClick={() => setFs(true)} disabled={!ready} title="Videoyu tam ekran izle (Esc ile çık)" aria-label="Tam ekran">
+              <Icon d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3" />
+            </button>
           </div>
         </div>
         <div className={"vp-cue" + (cue ? " live" : "")}>
