@@ -14,6 +14,8 @@ import { aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
 import { InsightCard } from "./InsightCard";
 import { TextEditDialog } from "./TextEditDialog";
 import { SpeakIcon } from "./SpeakIcon";
+import { PaneSearchBar, renderHighlightedText, SearchIcon, usePaneSearch } from "./PaneSearchBar";
+import { clampMatchIndex, findMatchesInText, type IndexedMatch, type PaneSearchRequest } from "../lib/paneSearch";
 
 /** Seslendirme tek seferde en fazla bu kadar karakteri okur (sağ panelle aynı sınır). */
 const SPEAK_MAX_CHARS = 200;
@@ -46,6 +48,7 @@ interface Props {
   onPickSubtitle: () => void;
   onRestore: (index: number) => void;
   onToast: (msg: string, kind?: "error" | "info") => void;
+  searchRequest?: PaneSearchRequest | null;
 }
 
 interface Sel {
@@ -63,6 +66,8 @@ interface ParaOpts {
   para: number;
   marks?: SentenceMark[];
   cur: { start: number; end: number } | null;
+  hits?: IndexedMatch[];
+  activeHit?: number;
 }
 
 /**
@@ -84,6 +89,7 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
   for (const i of ivs) cuts.add(i.start).add(i.end);
   for (const m of o.marks ?? []) if (m.para === o.para && m.start <= text.length) cuts.add(m.start);
   if (o.cur) cuts.add(o.cur.start).add(o.cur.end);
+  for (const h of o.hits ?? []) cuts.add(h.start).add(h.end);
   const pts = [...cuts].filter((c) => c >= 0 && c <= text.length).sort((a, b) => a - b);
 
   const out: React.ReactNode[] = [];
@@ -94,8 +100,19 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
     const piece = text.slice(a, b);
     const ins = ivs.find((i) => a >= i.start && a < i.end);
     const inCur = !!o.cur && a >= o.cur.start && a < o.cur.end;
+    const hit = o.hits?.find((h) => a >= h.start && a < h.end);
     const t = markTimeAt(o.marks, o.para, a);
     let node: React.ReactNode = inCur ? <span className="cur">{piece}</span> : piece;
+    if (hit) {
+      node = (
+        <mark
+          className={"search-hit" + (hit.index === o.activeHit ? " search-hit-active" : "")}
+          data-search-hit={a === hit.start ? hit.index : undefined}
+        >
+          {node}
+        </mark>
+      );
+    }
     if (ins) {
       node = (
         <mark className="hl" data-insight={ins.id} onClick={(e) => onOpen(ins.id, e)}>
@@ -256,6 +273,7 @@ export function LeftPane({
   onPickSubtitle,
   onRestore,
   onToast,
+  searchRequest,
 }: Props) {
   const source = activeSource(project);
   // Çalışan işlem başka bir kaynağa aitse bu sekmede boşta görünür; canlı akış yalnız kendi kaynağında gösterilir.
@@ -282,6 +300,45 @@ export function LeftPane({
   insightsRef.current = source.insights;
 
   const paras = useMemo(() => new Map(segments.map((s) => [s.id, paragraphsOf(s.text)])), [segments]);
+
+  const search = usePaneSearch({
+    request: searchRequest,
+    paneRef,
+    restoreFocus: () => scrollRef.current?.focus({ preventScroll: true }),
+  });
+
+  useEffect(() => {
+    search.reset();
+  }, [project.id, search.reset]);
+
+  const effectiveQuery = search.state.open ? search.state.query : "";
+  const searchHits = useMemo(() => {
+    const titles = new Map<string, IndexedMatch[]>();
+    const paraHits = new Map<string, IndexedMatch[]>();
+    if (!effectiveQuery) return { total: 0, titles, paras: paraHits };
+    let idx = 0;
+    for (const seg of segments) {
+      const tMatches = findMatchesInText(seg.title, effectiveQuery);
+      if (tMatches.length) {
+        titles.set(seg.id, tMatches.map((m) => ({ ...m, index: idx++, isStart: true })));
+      }
+      const list = paras.get(seg.id) ?? [];
+      for (let pi = 0; pi < list.length; pi++) {
+        const pMatches = findMatchesInText(list[pi], effectiveQuery);
+        if (pMatches.length) {
+          paraHits.set(`${seg.id}:${pi}`, pMatches.map((m) => ({ ...m, index: idx++, isStart: true })));
+        }
+      }
+    }
+    return { total: idx, titles, paras: paraHits };
+  }, [effectiveQuery, segments, paras]);
+  const activeHit = clampMatchIndex(search.state.activeIndex, searchHits.total);
+
+  useEffect(() => {
+    if (!search.state.open || !effectiveQuery || searchHits.total === 0) return;
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-search-hit="${activeHit}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+  }, [search.state.open, effectiveQuery, activeHit, searchHits.total, search.state.navTick, source.id]);
 
   // Proje ya da kaynak değişince açık kart/seçim kapanır (açıklama sonucu yanlış kaynağa yazılmasın).
   useEffect(() => {
@@ -566,6 +623,16 @@ export function LeftPane({
     <div className="pane left-pane" ref={paneRef}>
       <div className="pane-head">
         <span className="pane-title">Kaynak metin</span>
+        <button
+          type="button"
+          className={"icon-btn pane-search-btn" + (search.state.open ? " on" : "")}
+          onClick={search.toggle}
+          title="Sol panelde ara (Ctrl+F)"
+          aria-label="Sol panelde ara"
+          aria-pressed={search.state.open}
+        >
+          <SearchIcon />
+        </button>
         {segments.length > 0 && (
           <button
             className={"btn small chat-toggle" + (chatOpen ? " on" : "")}
@@ -735,6 +802,20 @@ export function LeftPane({
         </div>
       )}
 
+      <PaneSearchBar
+        open={search.state.open}
+        query={search.state.query}
+        activeIndex={activeHit}
+        total={searchHits.total}
+        focusTick={search.state.focusTick}
+        placeholder="Kaynak metinde ara…"
+        ariaLabel="Sol panelde ara"
+        onQueryChange={search.setQuery}
+        onNext={() => search.step(1, searchHits.total)}
+        onPrev={() => search.step(-1, searchHits.total)}
+        onClose={() => search.close(true)}
+      />
+
       <div className="reader-wrap">
         {segments.length > 1 && (
           <nav className="toc">
@@ -752,6 +833,7 @@ export function LeftPane({
         <div
           className="reader-scroll"
           ref={scrollRef}
+          tabIndex={-1}
           onScroll={(e) => {
             const el = e.currentTarget;
             stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -783,7 +865,7 @@ export function LeftPane({
                   style={{ background: st.bg }}
                 >
                   <div className="seg-label" style={{ color: st.label }}>
-                    {seg.title}
+                    {renderHighlightedText(seg.title, searchHits.titles.get(seg.id), activeHit)}
                     <button
                       className="seg-mic"
                       onClick={() =>
@@ -807,6 +889,8 @@ export function LeftPane({
                           activeSent && activeSent.segId === seg.id && activeSent.para === pi
                             ? { start: activeSent.start, end: activeSent.end }
                             : null,
+                        hits: searchHits.paras.get(`${seg.id}:${pi}`),
+                        activeHit,
                       })}
                     </p>
                   ))}

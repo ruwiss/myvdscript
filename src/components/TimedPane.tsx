@@ -7,6 +7,8 @@ import { fmtTime, moveItem, newId, setWordText, splitLines } from "../lib/timed"
 import type { TimedDoc, TimedItem } from "../lib/types";
 import { DISFLUENCY_LABEL, disfluentWords, extraCuts, toggleDisfluent } from "../lib/disfluency";
 import { CutListPanel } from "./CutListPanel";
+import { renderHighlightedText } from "./PaneSearchBar";
+import { clampMatchIndex, findTokenMatches, type IndexedMatch, type SearchToken } from "../lib/paneSearch";
 
 interface Props {
   doc: TimedDoc;
@@ -14,6 +16,10 @@ interface Props {
   saveImage: (file: File) => Promise<{ path: string; name: string }>;
   onOpenImage: (path: string) => void;
   onToast: (msg: string, kind?: "error" | "info") => void;
+  searchQuery?: string;
+  searchActiveIndex?: number;
+  searchNavTick?: number;
+  onSearchCount?: (count: number) => void;
 }
 
 type WordItem = Extract<TimedItem, { k: "w" }>;
@@ -36,7 +42,7 @@ const NoteIcon = () => (
  * - Yapıştırma: seçili kelimeden sonra (seçili yoksa son kelimeden sonra).
  * - Sürükle-bırak: bırakılan kelimenin arkasına koyar; not/resim de sürüklenip taşınır.
  */
-export function TimedPane({ doc, onDoc, saveImage, onOpenImage, onToast }: Props) {
+export function TimedPane({ doc, onDoc, saveImage, onOpenImage, onToast, searchQuery = "", searchActiveIndex = 0, searchNavTick = 0, onSearchCount }: Props) {
   const docRef = useRef(doc);
   docRef.current = doc;
 
@@ -54,6 +60,32 @@ export function TimedPane({ doc, onDoc, saveImage, onOpenImage, onToast }: Props
   const imageTarget = useRef<string | null>(null);
 
   const lines = useMemo(() => splitLines(doc.items), [doc.items]);
+
+  const searchHits = useMemo(() => {
+    if (!searchQuery) return { total: 0, byKey: new Map<string, IndexedMatch[]>() };
+    const tokens: SearchToken[] = [];
+    for (let li = 0; li < lines.length; li++) {
+      const lineItems = lines[li].items;
+      for (let ii = 0; ii < lineItems.length; ii++) {
+        const it = lineItems[ii].item;
+        const sepAfter = ii + 1 < lineItems.length ? " " : "\n";
+        if (it.k === "w") tokens.push({ key: `w:${it.id}`, text: it.w, sepAfter });
+        else if (it.k === "note" && it.text.trim()) tokens.push({ key: `n:${it.id}`, text: it.text, sepAfter });
+      }
+    }
+    return findTokenMatches(tokens, searchQuery);
+  }, [lines, searchQuery]);
+  const activeHit = clampMatchIndex(searchActiveIndex, searchHits.total);
+
+  useEffect(() => {
+    onSearchCount?.(searchHits.total);
+  }, [searchHits.total, onSearchCount]);
+
+  useEffect(() => {
+    if (!searchQuery || searchHits.total === 0) return;
+    const el = timedRef.current?.querySelector<HTMLElement>(`[data-search-hit="${activeHit}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+  }, [searchQuery, activeHit, searchHits.total, searchNavTick]);
 
   // ---- Kesim listesi ve dışa aktarma ----
   const [showCuts, setShowCuts] = useState(false);
@@ -476,7 +508,7 @@ export function TimedPane({ doc, onDoc, saveImage, onOpenImage, onToast }: Props
                 setEditWord(item.id);
               }}
             >
-              {item.w}
+              {renderHighlightedText(item.w, searchHits.byKey.get(`w:${item.id}`), activeHit)}
             </span>
             {sug !== undefined && (
               <span className="sug-chip">
@@ -515,7 +547,7 @@ export function TimedPane({ doc, onDoc, saveImage, onOpenImage, onToast }: Props
                 onClick={() => openNote(item.id)}
                 onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), openNote(item.id))}
               >
-                {item.text}
+                {renderHighlightedText(item.text, searchHits.byKey.get(`n:${item.id}`), activeHit)}
               </span>
             ) : (
               <button

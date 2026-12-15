@@ -11,6 +11,8 @@ import { keysClaimed } from "../lib/keyScope";
 import type { Project, Settings, TimedDoc, VoiceTake } from "../lib/types";
 import { VoiceWave } from "./VoiceWave";
 import { VoiceTrimDialog } from "./VoiceTrimDialog";
+import { renderHighlightedText } from "./PaneSearchBar";
+import { clampMatchIndex, findTokenMatches, type IndexedMatch, type SearchToken } from "../lib/paneSearch";
 
 export type VoiceLink = NonNullable<VoiceTake["link"]>;
 
@@ -26,6 +28,10 @@ interface Props {
   onInsertText: (paragraphs: ReturnType<typeof takeParagraphs>) => void;
   onOpenSettings: () => void;
   onToast: (msg: string, kind?: "error" | "info") => void;
+  searchQuery?: string;
+  searchActiveIndex?: number;
+  searchNavTick?: number;
+  onSearchCount?: (count: number) => void;
 }
 
 type Target = { mode: "new"; at: number } | { mode: "replace"; id: string };
@@ -111,7 +117,7 @@ const I = {
 
 // ---------------------------------------------------------------- Panel
 
-export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTakes, onToTimed, onInsertText, onOpenSettings, onToast }: Props) {
+export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTakes, onToTimed, onInsertText, onOpenSettings, onToast, searchQuery = "", searchActiveIndex = 0, searchNavTick = 0, onSearchCount }: Props) {
   const takes = useMemo(() => project.takes ?? [], [project.takes]);
   const takesRef = useRef(takes);
   takesRef.current = takes;
@@ -126,6 +132,40 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
   const paragraphs = useMemo(() => groupTakes(timeline), [timeline]);
+
+  const searchHits = useMemo(() => {
+    if (!searchQuery) return { total: 0, byKey: new Map<string, IndexedMatch[]>() };
+    const tokens: SearchToken[] = [];
+    for (let pi = 0; pi < paragraphs.length; pi++) {
+      const p = paragraphs[pi];
+      if (p.title) tokens.push({ key: `pt:${pi}`, text: p.title, sepAfter: "\n" });
+      for (const it of p.items) {
+        const t = it.take;
+        const words = t.stt?.words ?? [];
+        const text = t.stt?.text.trim();
+        const title = takeTitle(t, it.index);
+        if (words.length) {
+          for (let wi = 0; wi < words.length; wi++) {
+            tokens.push({ key: `vw:${t.id}:${wi}`, text: words[wi].w, sepAfter: wi + 1 < words.length ? " " : "\n" });
+          }
+        } else {
+          tokens.push({ key: `vt:${t.id}`, text: text || title, sepAfter: "\n" });
+        }
+      }
+    }
+    return findTokenMatches(tokens, searchQuery);
+  }, [paragraphs, searchQuery]);
+  const activeHit = clampMatchIndex(searchActiveIndex, searchHits.total);
+
+  useEffect(() => {
+    onSearchCount?.(searchHits.total);
+  }, [searchHits.total, onSearchCount]);
+
+  useEffect(() => {
+    if (!visible || !searchQuery || searchHits.total === 0) return;
+    const el = flowRef.current?.querySelector<HTMLElement>(`[data-search-hit="${activeHit}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+  }, [visible, searchQuery, activeHit, searchHits.total, searchNavTick]);
 
   const [sel, setSel] = useState<string | null>(null);
   const [rec, setRec] = useState<RecState | null>(null);
@@ -941,10 +981,10 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
                     seek(it.start + w.s);
                   }}
                 >
-                  {w.w}{" "}
+                  {renderHighlightedText(w.w, searchHits.byKey.get(`vw:${t.id}:${wi}`), activeHit)}{" "}
                 </span>
               );
-            }) : text || title}
+            }) : renderHighlightedText(text || title, searchHits.byKey.get(`vt:${t.id}`), activeHit)}
         </div>
         <button
           type="button"
@@ -1002,7 +1042,7 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
         {p.title && (
           <div className="vf-head">
             <button className="vf-title ellipsis" onClick={() => p.segmentId && scrollToSegment(p.segmentId)} title="Soldaki bölüme git">
-              {p.title}
+              {renderHighlightedText(p.title, searchHits.byKey.get(`pt:${pi}`), activeHit)}
             </button>
           </div>
         )}
@@ -1163,6 +1203,7 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
       <div
         className="vp-flow"
         ref={flowRef}
+        tabIndex={-1}
         onClick={() => setSel(null)}
         onDoubleClick={(e) => !(e.target as HTMLElement).closest(".vc") && toStart()}
         onDragOver={(e) => {

@@ -23,6 +23,7 @@ import { activeSource, patchSource, removeSource, sourceLabel, subtitleLang } fr
 import { exportTimed } from "./lib/timed";
 import { refreshWhisper, subscribeWhisper, sttReady, whisperStatus } from "./lib/stt";
 import { keysClaimed } from "./lib/keyScope";
+import { extractSeedQuery, isFindShortcut, resolveTargetPane, type PaneId, type PaneSearchRequest } from "./lib/paneSearch";
 import { disfluentWords } from "./lib/disfluency";
 import type { ChatMessage, ImageMeta, Insight, Settings, TimedDoc, VoiceTake } from "./lib/types";
 import { videoIdOf } from "./lib/youtube";
@@ -82,6 +83,11 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [ready, setReady] = useState(false);
   const [wordCount, setWordCount] = useState("");
+  const leftWrapRef = useRef<HTMLDivElement>(null);
+  const rightWrapRef = useRef<HTMLDivElement>(null);
+  const lastPaneRef = useRef<PaneId>("right");
+  const [leftSearchReq, setLeftSearchReq] = useState<PaneSearchRequest | null>(null);
+  const [rightSearchReq, setRightSearchReq] = useState<PaneSearchRequest | null>(null);
 
   const settingsSaver = useMemo(() => createAutosaver<Settings>((s) => api.saveSettings(s), () => {}, 500), []);
 
@@ -366,6 +372,25 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [copy, goHome]);
 
+  // ---- Panel içi arama (Ctrl+F / Cmd+F): sol ve sağ panel birbirinden bağımsız ----
+  useEffect(() => {
+    const onFind = (e: KeyboardEvent) => {
+      if (!isFindShortcut(e)) return;
+      if (view !== "project" || !projectRef.current) return;
+      if (keysClaimed() === "exclusive") return;
+      if (document.querySelector(".modal-back")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const target = resolveTargetPane(document.activeElement, leftWrapRef.current, rightWrapRef.current, lastPaneRef.current);
+      lastPaneRef.current = target;
+      const seed = extractSeedQuery(target === "left" ? leftWrapRef.current : rightWrapRef.current);
+      if (target === "left") setLeftSearchReq((r) => ({ tick: (r?.tick ?? 0) + 1, seed }));
+      else setRightSearchReq((r) => ({ tick: (r?.tick ?? 0) + 1, seed }));
+    };
+    window.addEventListener("keydown", onFind, true);
+    return () => window.removeEventListener("keydown", onFind, true);
+  }, [view, projectRef]);
+
   // ---- Etkin kaynak ve bölme çubuğu ----
   const source = project ? activeSource(project) : null;
   const videoMarks = useMemo(
@@ -450,7 +475,13 @@ export default function App() {
 
       {showProject && project && source ? (
         <main className="split" ref={splitRef}>
-          <div className="split-left" style={{ width: `${(hasVideoPane ? L : settings.splitRatio) * 100}%` }}>
+          <div
+            className="split-left"
+            ref={leftWrapRef}
+            onFocusCapture={() => { lastPaneRef.current = "left"; }}
+            onPointerDownCapture={() => { lastPaneRef.current = "left"; }}
+            style={{ width: `${(hasVideoPane ? L : settings.splitRatio) * 100}%` }}
+          >
             <LeftPane
               project={project}
               settings={settings}
@@ -475,6 +506,7 @@ export default function App() {
               onPickSubtitle={pipe.pickSubtitle}
               onRestore={pipe.restoreVersion}
               onToast={toast}
+              searchRequest={leftSearchReq}
             />
           </div>
           <div className="divider" onPointerDown={startDrag("left")} />
@@ -498,7 +530,12 @@ export default function App() {
               <div className="divider" onPointerDown={startDrag("right")} />
             </>
           )}
-          <div className="split-right">
+          <div
+            className="split-right"
+            ref={rightWrapRef}
+            onFocusCapture={() => { lastPaneRef.current = "right"; }}
+            onPointerDownCapture={() => { lastPaneRef.current = "right"; }}
+          >
             <RightPane
               key={project.id}
               project={project}
@@ -516,6 +553,7 @@ export default function App() {
               registerGetDoc={registerGetDoc}
               onCopy={copy}
               onCount={setWordCount}
+              searchRequest={rightSearchReq}
             />
           </div>
         </main>
@@ -542,7 +580,7 @@ export default function App() {
 
       <footer className="statusbar">
         <span className="muted">
-          {aiSummary(settings)} · Ctrl+K proje · Ctrl+H ana sayfa · Ctrl+Shift+C kopyala
+          {aiSummary(settings)} · Ctrl+F ara · Ctrl+K proje · Ctrl+H ana sayfa · Ctrl+Shift+C kopyala
         </span>
         <span className="spacer" />
         {showProject && (

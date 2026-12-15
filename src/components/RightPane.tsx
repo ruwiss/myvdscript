@@ -25,6 +25,9 @@ import { VoicePane } from "./VoicePane";
 import { fmtDur } from "../lib/voice";
 import { reviewClarity, type ReviewRun } from "../lib/clarityReview";
 import { acceptSuggestions, ClarifySuggestions, rejectSuggestions, setSuggestions } from "./clarifySuggestions";
+import { PaneSearchBar, SearchIcon, usePaneSearch } from "./PaneSearchBar";
+import { scrollActiveSearchMatch, SearchHighlight, setSearchHighlight } from "./searchHighlightExt";
+import { clampMatchIndex, type PaneSearchRequest } from "../lib/paneSearch";
 
 export type RightTab = "write" | "timed" | "voice";
 
@@ -45,6 +48,7 @@ interface Props {
   registerGetDoc: (fn: () => any) => void;
   onCopy: (mode: CopyMode) => Promise<void> | void;
   onCount: (label: string) => void;
+  searchRequest?: PaneSearchRequest | null;
 }
 
 /** Başlık, liste, alıntı, kod bloğu, kalın/italik ya da bağlantı içeren metin markdown sayılır. */
@@ -54,7 +58,7 @@ const looksLikeMarkdown = (t: string) =>
 const UNDO_WINDOW_MS = 30_000;
 const MEDIA_EXTENSIONS = ["mp3", "m4a", "wav", "ogg", "flac", "aac", "opus", "wma", "mpeg", "mpga", "mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "flv", "ts"];
 
-export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings, onDoc, onTimed, onPatchTimed, onPatchTakes, onMeta, onToast, registerGetDoc, onCopy, onCount }: Props) {
+export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings, onDoc, onTimed, onPatchTimed, onPatchTakes, onMeta, onToast, registerGetDoc, onCopy, onCount, searchRequest }: Props) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   // Seçim balonu: dinle (kısa seçimlerde) ve AI notuna çevir/notu kaldır
   const [pick, setPick] = useState<{ text: string; x: number; y: number; speak: boolean; note: boolean } | null>(null);
@@ -65,7 +69,11 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
   const [replacePath, setReplacePath] = useState<string | null>(null);
   const [replaceDoc, setReplaceDoc] = useState<{ doc: TimedDoc; words: number } | null>(null);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
+  const [editorMatchCount, setEditorMatchCount] = useState(0);
+  const [timedMatchCount, setTimedMatchCount] = useState(0);
+  const [voiceMatchCount, setVoiceMatchCount] = useState(0);
   // AI anlaşılırlık incelemesi: sürerken ilerleme; bitince ekranda bekleyen öneri sayısı.
   const [reviewing, setReviewing] = useState<{ done: number; total: number } | null>(null);
   const [suggCount, setSuggCount] = useState(0);
@@ -141,6 +149,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
       Markdown,
       MarkdownEnter,
       ClarifySuggestions.configure({ onChange: (list) => setSuggCount(list.length) }),
+      SearchHighlight.configure({ onMatchesChange: setEditorMatchCount }),
     ],
     content: project.editorDoc ?? "",
     shouldRerenderOnTransaction: true,
@@ -282,6 +291,34 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
   const timedWords = project.timed?.items.filter((i) => i.k === "w").length ?? 0;
   const timedActive = tab === "timed" && !!project.timed;
   const voiceActive = tab === "voice";
+  const writeActive = !timedActive && !voiceActive;
+
+  const search = usePaneSearch({
+    request: searchRequest,
+    paneRef,
+    restoreFocus: () => {
+      if (timedActive) paneRef.current?.querySelector<HTMLElement>(".timed")?.focus({ preventScroll: true });
+      else if (voiceActive) paneRef.current?.querySelector<HTMLElement>(".vp-flow")?.focus({ preventScroll: true });
+      else editorRef.current?.view.dom.focus({ preventScroll: true });
+    },
+  });
+
+  const rightTotal = writeActive ? editorMatchCount : timedActive ? timedMatchCount : voiceMatchCount;
+  const rightActiveHit = clampMatchIndex(search.state.activeIndex, rightTotal);
+  const editorQuery = search.state.open && writeActive ? search.state.query : "";
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    setSearchHighlight(editor, editorQuery, rightActiveHit);
+  }, [editor, editorQuery, rightActiveHit]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !writeActive || !search.state.open || !editorQuery || editorMatchCount === 0) return;
+    const raf = requestAnimationFrame(() => {
+      if (!editor.isDestroyed) scrollActiveSearchMatch(editor);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [editor, writeActive, search.state.open, editorQuery, rightActiveHit, editorMatchCount, search.state.navTick]);
   const takes = project.takes ?? [];
   const takeTotal = takes.reduce((n, t) => n + t.duration, 0);
   useEffect(() => {
@@ -456,7 +493,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
   const clampX = (x: number) => Math.min(Math.max(x, 24), window.innerWidth - 24);
 
   return (
-    <div className="pane right-pane">
+    <div className="pane right-pane" ref={paneRef}>
       <div className="pane-head">
         <div className="rtabs" role="tablist">
           <button role="tab" aria-selected={writeTab} className={"rtab" + (writeTab ? " on" : "")} onClick={() => onTab("write")}>
@@ -478,6 +515,16 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
           )}
         </div>
         <span className="spacer" />
+        <button
+          type="button"
+          className={"icon-btn pane-search-btn" + (search.state.open ? " on" : "")}
+          onClick={search.toggle}
+          title="Sağ panelde ara (Ctrl+F)"
+          aria-label="Sağ panelde ara"
+          aria-pressed={search.state.open}
+        >
+          <SearchIcon />
+        </button>
         {writeTab && (
           <button
             className="btn small"
@@ -518,6 +565,19 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
         </button>}
         {!voiceTab && <CopyButton onCopy={onCopy} timed={timedTab} />}
       </div>
+      <PaneSearchBar
+        open={search.state.open}
+        query={search.state.query}
+        activeIndex={rightActiveHit}
+        total={rightTotal}
+        focusTick={search.state.focusTick}
+        placeholder={writeTab ? "Senaryoda ara…" : timedTab ? "Zamanlı metinde ara…" : "Ses kayıtlarında ara…"}
+        ariaLabel="Sağ panelde ara"
+        onQueryChange={search.setQuery}
+        onNext={() => search.step(1, rightTotal)}
+        onPrev={() => search.step(-1, rightTotal)}
+        onClose={() => search.close(true)}
+      />
       {busy && (
         <div className="banner busy">
           <span>
@@ -577,6 +637,10 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
           saveImage={saveImageFile}
           onOpenImage={setOpenPath}
           onToast={onToast}
+          searchQuery={search.state.open && timedTab ? search.state.query : ""}
+          searchActiveIndex={rightActiveHit}
+          searchNavTick={search.state.navTick}
+          onSearchCount={setTimedMatchCount}
         />
       )}
       <VoicePane
@@ -590,6 +654,10 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
         onInsertText={insertParagraphs}
         onOpenSettings={onOpenSettings}
         onToast={onToast}
+        searchQuery={search.state.open && voiceTab ? search.state.query : ""}
+        searchActiveIndex={rightActiveHit}
+        searchNavTick={search.state.navTick}
+        onSearchCount={setVoiceMatchCount}
       />
       {pick && (
         <div className="pick-bar" style={{ left: clampX(pick.x), top: pick.y - 8 }} onMouseDown={(e) => e.preventDefault()}>
