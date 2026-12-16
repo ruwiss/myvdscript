@@ -1,7 +1,10 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { getSchema } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { EditorState } from "@tiptap/pm/state";
+import { PronunciationMenu, resolvePronMainAction } from "../components/PronunciationMenu";
 import { ScriptNote } from "../components/scriptNote";
 import {
   getPronunciationState,
@@ -422,5 +425,55 @@ describe("kalıcılık (withSchema)", () => {
     const reopened = withSchema(JSON.parse(JSON.stringify(project)));
     expect(reopened.pronunciations).toEqual({ Claude: "Klod", Kubernetes: "Kubernetis" });
     expect(reopened.pronunciationsIgnored).toEqual(["Docker"]);
+  });
+});
+
+describe("PronunciationMenu elle tetikleme ve görünürlük kontrolleri", () => {
+  const baseProps = {
+    map: {} as PronunciationMap,
+    visible: true,
+    busy: false,
+    ignoredCount: 0,
+    onToggleVisible: () => {},
+    onRefresh: () => {},
+    onCancel: () => {},
+    onSaveEntry: () => {},
+    onRemoveEntry: () => {},
+    onClearIgnored: () => {},
+    onSpeak: () => {},
+  };
+
+  it("ana düğme eylemini okunuş sayısı ve meşguliyet durumuna göre doğru belirler", () => {
+    expect(resolvePronMainAction(false, 0)).toBe("refresh");
+    expect(resolvePronMainAction(false, 3)).toBe("toggle-visible");
+    expect(resolvePronMainAction(true, 0)).toBe("toggle-menu");
+    expect(resolvePronMainAction(true, 3)).toBe("toggle-menu");
+  });
+
+  it("okunuş yokken ana düğmeyi pasif gösterip tıklayınca taramaya yönlendirir; varken görünürlüğü ve sayıyı gösterir", () => {
+    const emptyHtml = renderToStaticMarkup(createElement(PronunciationMenu, baseProps));
+    expect(emptyHtml).toContain('class="pron-btn"');
+    expect(emptyHtml).not.toContain('class="pron-btn on"');
+    expect(emptyHtml).toContain("AI ile tara");
+    expect(emptyHtml).not.toContain("pron-count");
+
+    const filledHtml = renderToStaticMarkup(
+      createElement(PronunciationMenu, { ...baseProps, map: { Claude: "Klod", Nvidia: "Envidya" }, visible: true }),
+    );
+    expect(filledHtml).toContain('class="pron-btn on"');
+    expect(filledHtml).toContain('aria-pressed="true"');
+    expect(filledHtml).toContain('<span class="pron-count">2</span>');
+
+    const hiddenHtml = renderToStaticMarkup(
+      createElement(PronunciationMenu, { ...baseProps, map: { Claude: "Klod" }, visible: false }),
+    );
+    expect(hiddenHtml).toContain('class="pron-btn"');
+    expect(hiddenHtml).toContain('aria-pressed="false"');
+    expect(hiddenHtml).toContain('<span class="pron-count">1</span>');
+
+    const busyHtml = renderToStaticMarkup(createElement(PronunciationMenu, { ...baseProps, busy: true }));
+    expect(busyHtml).toContain('class="pron-btn busy"');
+    expect(busyHtml).toContain("Taranıyor…");
+    expect(busyHtml).toContain("pron-dot");
   });
 });

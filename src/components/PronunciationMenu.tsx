@@ -71,14 +71,23 @@ function PronRow({
       <button type="button" className="icon-btn pron-act" onClick={onSpeak} title="Dinle" aria-label={`${word} dinle`}>
         <SpeakIcon />
       </button>
-      <button type="button" className="icon-btn pron-act pron-del" onClick={onRemove} title="Kaldır (otomatik yeniden eklenmez)" aria-label={`${word} okunuşunu kaldır`}>
+      <button type="button" className="icon-btn pron-act pron-del" onClick={onRemove} title="Kaldır (sonraki taramalarda yeniden eklenmez)" aria-label={`${word} okunuşunu kaldır`}>
         ×
       </button>
     </div>
   );
 }
 
-/** Sağ panel araç çubuğu: yabancı kelime okunuşlarını aç/kapat, AI ile yenile, düzenle veya ekle. */
+export type PronMainAction = "refresh" | "toggle-visible" | "toggle-menu";
+
+/** Ana Okunuş düğmesine tıklayınca ne yapılacağını belirler. */
+export function resolvePronMainAction(busy: boolean, count: number): PronMainAction {
+  if (busy) return "toggle-menu";
+  if (count === 0) return "refresh";
+  return "toggle-visible";
+}
+
+/** Sağ panel araç çubuğu: yabancı kelime okunuşlarını AI ile tara, göster/gizle, düzenle veya ekle. */
 export function PronunciationMenu({
   map,
   visible,
@@ -115,6 +124,27 @@ export function PronunciationMenu({
 
   const entries = Object.entries(map).sort(([a], [b]) => a.localeCompare(b, "tr"));
   const count = entries.length;
+  const active = count > 0 && visible;
+  const mainAction = resolvePronMainAction(busy, count);
+
+  const handleMainClick = () => {
+    if (mainAction === "toggle-menu") {
+      setOpen((v) => !v);
+    } else if (mainAction === "refresh") {
+      onRefresh();
+    } else {
+      onToggleVisible();
+    }
+  };
+
+  const mainTitle =
+    mainAction === "toggle-menu"
+      ? "AI yabancı kelimeleri tarıyor… (durumu görmek veya durdurmak için tıkla)"
+      : mainAction === "refresh"
+        ? "Senaryodaki yabancı kelimeleri AI ile tara ve Türkçe okunuş önerileri oluştur"
+        : visible
+          ? "Yabancı kelimelerin Türkçe okunuşlarını gizle (yeni kelimeleri taramak için ▾ menüsünü kullan)"
+          : "Yabancı kelimelerin Türkçe okunuşlarını göster (kopyalanan metne dahil edilmez)";
 
   const submitNew = (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,29 +157,25 @@ export function PronunciationMenu({
   };
 
   return (
-    <div className={"pron-btn" + (visible ? " on" : "") + (busy ? " busy" : "")} ref={ref}>
+    <div className={"pron-btn" + (active ? " on" : "") + (busy ? " busy" : "")} ref={ref}>
       <button
         type="button"
         className="pron-main"
-        onClick={onToggleVisible}
-        aria-pressed={visible}
-        title={
-          visible
-            ? "Yabancı kelimelerin Türkçe okunuşlarını gizle (kopyalanan metne zaten dahil edilmez)"
-            : "Yabancı kelimelerin Türkçe okunuşlarını göster (kopyalanan metne dahil edilmez)"
-        }
+        onClick={handleMainClick}
+        aria-pressed={mainAction === "toggle-visible" ? visible : undefined}
+        title={mainTitle}
       >
         {busy ? <span className="pron-dot" aria-hidden="true" /> : <PronIcon />}
-        <span>Okunuş</span>
+        <span>{busy ? "Taranıyor…" : "Okunuş"}</span>
         {count > 0 && <span className="pron-count">{count}</span>}
       </button>
       <button
         type="button"
         className="pron-arrow"
         onClick={() => setOpen((v) => !v)}
-        aria-label="Okunuş listesi ve yenileme"
+        aria-label="Okunuş listesi ve tarama"
         aria-expanded={open}
-        title="Okunuşları yönet ve AI ile yenile"
+        title="Okunuşları yönet ve AI ile tara"
       >
         ▾
       </button>
@@ -169,9 +195,9 @@ export function PronunciationMenu({
                 type="button"
                 className="btn small"
                 onClick={onRefresh}
-                title="Senaryodaki tüm yabancı kelimeleri AI ile tara"
+                title="Senaryodaki yabancı kelimeleri AI ile tara"
               >
-                ✦ Yenile
+                ✦ Okunuşları tara
               </button>
             )}
           </div>
@@ -191,7 +217,7 @@ export function PronunciationMenu({
               <div className="pron-empty muted">
                 {busy
                   ? "AI yabancı kelimeleri tarıyor…"
-                  : "Henüz okunuş yok. Yabancı kelime yazdığında otomatik bulunur veya Yenile'ye basabilirsin."}
+                  : "Henüz okunuş yok. Senaryodaki yabancı kelimeleri bulmak için Okunuşları tara'ya tıkla veya aşağıdan elle ekle."}
               </div>
             )}
           </div>
@@ -212,11 +238,18 @@ export function PronunciationMenu({
               +
             </button>
           </form>
-          {ignoredCount > 0 && (
-            <div className="pron-foot">
-              <button type="button" className="btn ghost small" onClick={onClearIgnored}>
-                Yoksayılanları sıfırla ({ignoredCount})
-              </button>
+          {(count > 0 || ignoredCount > 0) && (
+            <div className="pron-foot" style={{ justifyContent: count > 0 && ignoredCount > 0 ? "space-between" : "flex-end", gap: 6 }}>
+              {count > 0 && (
+                <button type="button" className="btn ghost small" onClick={onToggleVisible}>
+                  {visible ? "Metinde gizle" : "Metinde göster"}
+                </button>
+              )}
+              {ignoredCount > 0 && (
+                <button type="button" className="btn ghost small" onClick={onClearIgnored}>
+                  Yoksayılanları sıfırla ({ignoredCount})
+                </button>
+              )}
             </div>
           )}
         </div>

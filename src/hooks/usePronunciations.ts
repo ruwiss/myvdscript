@@ -3,9 +3,7 @@ import type { Editor } from "@tiptap/core";
 import { aiNotReadyMsg, aiReady } from "../lib/ai";
 import {
   analyzePronunciations,
-  collectDocumentWords,
   extractSpokenParagraphs,
-  findPendingParagraphs,
   mergePronunciations,
   stripTurkishSuffix,
   type PronunciationMap,
@@ -15,8 +13,6 @@ import type { Project, Settings } from "../lib/types";
 import { setPronunciations } from "../components/pronunciationExt";
 
 const PRON_VIS_KEY = "sa.showPronunciations";
-const PRON_DEBOUNCE_MS = 2200;
-const PRON_FAIL_COOLDOWN_MS = 60_000;
 const EMPTY_PRON: PronunciationMap = {};
 const EMPTY_IGNORED: string[] = [];
 
@@ -35,10 +31,9 @@ interface Opts {
 }
 
 /**
- * Sağ panel senaryosu için AI destekli otomatik Türkçe okunuş yönetimi:
- * - Artımlı önbellekle yalnızca yeni yabancı kelimeler içeren paragrafları analiz eder.
- * - Eksik API anahtarı veya ağ hatalarında yazımı bölmeden sessizce geri çekilir.
- * - Görünürlük, elle yenileme ve kullanıcı ekleme/düzenleme/kaldırma işlemlerini yönetir.
+ * Sağ panel senaryosu için isteğe bağlı (elle tetiklenen) AI destekli Türkçe okunuş yönetimi:
+ * - Arka planda otomatik AI çağrısı yapmaz; analiz yalnızca kullanıcı açıkça tıkladığında (`refresh`) çalışır.
+ * - Kaydedilmiş okunuşların görünürlüğünü ve kullanıcı ekleme/düzenleme/kaldırma işlemlerini yönetir.
  */
 export function usePronunciations({
   project,
@@ -56,18 +51,9 @@ export function usePronunciations({
 
   const aliveRef = useRef(true);
   const runRef = useRef<PronunciationRun | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dirtyRef = useRef(false);
-  const failUntilRef = useRef(0);
-  const checkedRef = useRef<Set<string>>(new Set());
-  const checkedInitRef = useRef(false);
 
-  const stateRef = useRef({ map: pronunciations, ignored, analyzed: project.pronunciations !== undefined });
-  stateRef.current = { map: pronunciations, ignored, analyzed: project.pronunciations !== undefined };
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
+  const stateRef = useRef({ map: pronunciations, ignored });
+  stateRef.current = { map: pronunciations, ignored };
   const patchRef = useRef(onPatchPronunciations);
   patchRef.current = onPatchPronunciations;
 
@@ -75,77 +61,12 @@ export function usePronunciations({
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-      if (timerRef.current) clearTimeout(timerRef.current);
       runRef.current?.cancel();
     };
   }, []);
 
-  const runAuto = async () => {
-    if (!aliveRef.current || !visibleRef.current) return;
-    if (runRef.current) {
-      dirtyRef.current = true;
-      return;
-    }
-    if (Date.now() < failUntilRef.current) return;
-    const s = settingsRef.current;
-    if (!aiReady(s)) return;
-    const ed = editorRef.current;
-    if (!ed) return;
-    const paragraphs = extractSpokenParagraphs(ed.state.doc);
-    if (!paragraphs.length) return;
-
-    const { map, ignored: ign, analyzed } = stateRef.current;
-    const knownLower = new Set<string>(checkedRef.current);
-    for (const k of Object.keys(map)) knownLower.add(k.toLowerCase());
-    for (const k of ign) knownLower.add(k.toLowerCase());
-
-    const { paragraphs: pending, wordsInPending } = findPendingParagraphs(paragraphs, knownLower);
-    if (!pending.length) return;
-
-    dirtyRef.current = false;
-    const skipWords = [...Object.keys(map), ...ign];
-    const run = analyzePronunciations(pending, s, { skipWords });
-    runRef.current = run;
-    setBusy(true);
-    try {
-      const found = await run.promise;
-      if (!aliveRef.current) return;
-      for (const w of wordsInPending) checkedRef.current.add(w);
-      if (Object.keys(found).length || !analyzed) {
-        patchRef.current(({ map: curMap, ignored: curIgn }) => ({
-          map: mergePronunciations(curMap, found, curIgn),
-          ignored: curIgn,
-        }));
-      }
-    } catch (e: any) {
-      if (e?.message !== "İptal edildi") failUntilRef.current = Date.now() + PRON_FAIL_COOLDOWN_MS;
-    } finally {
-      if (runRef.current === run) {
-        runRef.current = null;
-        if (aliveRef.current) {
-          setBusy(false);
-          if (dirtyRef.current && visibleRef.current && Date.now() >= failUntilRef.current) {
-            dirtyRef.current = false;
-            scheduleAutoRef.current(PRON_DEBOUNCE_MS);
-          }
-        }
-      }
-    }
-  };
-
-  const scheduleAuto = (delayMs = PRON_DEBOUNCE_MS) => {
-    if (runRef.current) dirtyRef.current = true;
-    if (timerRef.current) clearTimeout(timerRef.current);
-    if (!visibleRef.current || !aiReady(settingsRef.current)) return;
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null;
-      void runAuto();
-    }, delayMs);
-  };
-  const scheduleAutoRef = useRef(scheduleAuto);
-  scheduleAutoRef.current = scheduleAuto;
-
   const refresh = async () => {
+    if (runRef.current) return;
     const ed = editorRef.current;
     if (!ed) return;
     if (!aiReady(settings)) {
@@ -158,13 +79,6 @@ export function usePronunciations({
       onToast("Senaryo boş", "error");
       return;
     }
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    dirtyRef.current = false;
-    runRef.current?.cancel();
-    failUntilRef.current = 0;
     if (!visible) {
       setVisible(true);
       localStorage.setItem(PRON_VIS_KEY, "1");
@@ -176,7 +90,6 @@ export function usePronunciations({
     try {
       const found = await run.promise;
       if (!aliveRef.current) return;
-      for (const w of collectDocumentWords(paragraphs)) checkedRef.current.add(w);
       let added = 0;
       let total = 0;
       patchRef.current(({ map: curMap, ignored: curIgn }) => {
@@ -240,7 +153,6 @@ export function usePronunciations({
   };
 
   const clearIgnored = () => {
-    for (const w of stateRef.current.ignored) checkedRef.current.delete(w.toLowerCase());
     patchRef.current(({ map: curMap }) => ({ map: curMap, ignored: [] }));
   };
 
@@ -252,28 +164,11 @@ export function usePronunciations({
     setPronunciations(editor, pronunciations, visible);
   }, [editor, pronunciations, visible]);
 
-  // Açılışta ve AI hazır/görünür olunca taranmamış yabancı kelimeleri arka planda analiz et.
-  const aiOk = aiReady(settings);
-  useEffect(() => {
-    if (!editor) return;
-    if (!checkedInitRef.current) {
-      checkedInitRef.current = true;
-      if (project.pronunciations !== undefined) {
-        for (const w of collectDocumentWords(extractSpokenParagraphs(editor.state.doc))) {
-          checkedRef.current.add(w);
-        }
-      }
-    }
-    if (visible && aiOk) scheduleAutoRef.current(800);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, visible, aiOk]);
-
   return {
     map: pronunciations,
     visible,
     busy,
     ignoredCount: ignored.length,
-    scheduleAuto: (delayMs?: number) => scheduleAutoRef.current(delayMs),
     refresh,
     cancel,
     toggleVisible,

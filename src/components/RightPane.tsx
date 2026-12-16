@@ -82,7 +82,6 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
   const [reviewing, setReviewing] = useState<{ done: number; total: number } | null>(null);
   const [suggCount, setSuggCount] = useState(0);
   const reviewRef = useRef<ReviewRun | null>(null);
-  const pronScheduleRef = useRef<() => void>(() => {});
 
   // Resim takibi: editör ve zamanlı altyazı birlikte değerlendirilir; hiçbirinde kalmayan resim silinir.
   const known = useRef<Set<string>>(new Set([...collectImagePaths(project.editorDoc), ...collectTimedPaths(project.timed)]));
@@ -225,12 +224,10 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
       editorPaths.current = collectImagePaths(doc);
       editorAtts.current = hasScriptAtts(doc);
       reconcile();
-      pronScheduleRef.current();
     },
   });
   editorRef.current = editor;
   const pron = usePronunciations({ project, editor, editorRef, settings, onPatchPronunciations, onToast, onOpenSettings });
-  pronScheduleRef.current = pron.scheduleAuto;
 
   /** Seçili metni AI notuna çevirir; seçimde zaten not varsa not işaretini kaldırır. */
   const toggleNote = (remove: boolean) => {
