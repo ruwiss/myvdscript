@@ -1208,3 +1208,27 @@ button.vf-title:hover { color: var(--text); }
 .seg-sources { display: inline-flex; align-items: center; gap: 4px; margin-left: 2px; }
 .seg-src-badge { border: 1px solid #ffffff1c; background: #ffffff0c; color: inherit; font: 700 10px/1 var(--ui-font); padding: 2px 5px; border-radius: 4px; cursor: pointer; opacity: .78; }
 .seg-src-badge:hover, .seg-src-badge.on { opacity: 1; background: var(--accent-2); border-color: var(--accent); color: #fff; }
+
+/* Sol panel: özel isimler ve yabancı terimler (12 belirgin renk, arama ve oynatma vurgularıyla uyumlu) */
+.ent-term { border-radius: 3px; padding: 0 2px; font-weight: 500; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.ent-c0  { color: #7dd3fc; background: rgba(125, 211, 252, .13); }
+.ent-c1  { color: #6ee7b7; background: rgba(110, 231, 183, .13); }
+.ent-c2  { color: #fda4af; background: rgba(253, 164, 175, .14); }
+.ent-c3  { color: #c4b5fd; background: rgba(196, 181, 253, .14); }
+.ent-c4  { color: #fdba74; background: rgba(253, 186, 116, .13); }
+.ent-c5  { color: #5eead4; background: rgba(94, 234, 212, .13); }
+.ent-c6  { color: #f0abfc; background: rgba(240, 171, 252, .14); }
+.ent-c7  { color: #bef264; background: rgba(190, 242, 100, .12); }
+.ent-c8  { color: #93c5fd; background: rgba(147, 197, 253, .14); }
+.ent-c9  { color: #fde047; background: rgba(253, 224, 71, .12); }
+.ent-c10 { color: #fca5a5; background: rgba(252, 165, 165, .14); }
+.ent-c11 { color: #67e8f9; background: rgba(103, 232, 249, .13); }
+.seg-label .ent-term { font-weight: 700; }
+.reader-scroll span.cur .ent-term { background: transparent; }
+mark.search-hit .ent-term { background: transparent; }
+mark.search-hit-active .ent-term { color: #14151b; background: transparent; }
+
+/* Sol panel: tüm metinlerde toplu bul-ve-değiştir iletişim kutusu */
+.left-replace-modal { width: min(440px, calc(100vw - 28px)); }
+.left-replace-meta { font-size: 12.5px; color: var(--text); min-height: 18px; }
+.left-replace-colors { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; padding-top: 2px; }

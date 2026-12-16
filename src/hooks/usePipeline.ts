@@ -31,6 +31,7 @@ import {
   withPastedText,
 } from "../lib/sources";
 import { aiNotReadyMsg, aiReady, mainModel } from "../lib/ai";
+import { extractLeftEntities, mergeLeftEntities } from "../lib/leftEntities";
 import type { Project, ProcState, Segment, Settings, Source } from "../lib/types";
 
 export const IDLE: ProcState = { running: false, phase: null, progress: null, error: null, live: null, sourceId: null, projectId: null, resumable: false };
@@ -112,6 +113,36 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   const opRef = useRef(0);
   /** run'ın, işleme bitince otomatik "Anlaşılır" sekmesini başlatmak için çağırdığı işlev (döngüsel bağımlılık). */
   const clarifyRef = useRef<(pid: string, sourceId: string, activate: boolean) => Promise<boolean>>(async () => false);
+  /** Arka planda çalışan özel isim / yabancı terim çıkarım görevleri (proje silinince veya kapanışta iptal). */
+  const entityRunsRef = useRef<Set<{ projectId: string; cancel: () => void }>>(new Set());
+
+  /** Sol metin AI işlemesi bittiğinde özel isim ve yabancı terimleri sessizce çıkarıp projeye ekler. */
+  const extractEntitiesBg = useCallback(
+    (pid: string, segs: Segment[]) => {
+      const cfg = settingsRef.current;
+      if (!segs.length || !aiReady(cfg)) return;
+      const cur = projectRef.current?.id === pid ? projectRef.current : null;
+      const existingTerms = (cur?.leftEntities ?? []).map((e) => e.term);
+      const handle = extractLeftEntities(segs, cfg, { existingTerms });
+      const entry = { projectId: pid, cancel: handle.cancel };
+      entityRunsRef.current.add(entry);
+      handle.promise
+        .then((terms) => {
+          if (!terms.length) return;
+          return updateProject(pid, (p) => {
+            const merged = mergeLeftEntities(p.leftEntities ?? [], terms);
+            return merged === p.leftEntities ? p : { ...p, leftEntities: merged };
+          });
+        })
+        .catch(() => {
+          /* sessiz: ana transkript işleme hattını asla bozmaz */
+        })
+        .finally(() => {
+          entityRunsRef.current.delete(entry);
+        });
+    },
+    [settingsRef, projectRef, updateProject],
+  );
 
   const setQ = (q: QueuedJob[]) => {
     queueRef.current = q;
@@ -143,6 +174,12 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   /** Proje silme/temizleme için: o projenin (ya da hepsinin) çalışan ve sıradaki işlerini durdur. */
   const cancelRun = useCallback((projectId?: string) => {
     setQ(projectId ? queueRef.current.filter((j) => j.projectId !== projectId) : []);
+    for (const entry of [...entityRunsRef.current]) {
+      if (!projectId || entry.projectId === projectId) {
+        entry.cancel();
+        entityRunsRef.current.delete(entry);
+      }
+    }
     const cur = procRef.current;
     if (projectId && cur.projectId !== projectId) return;
     opRef.current++;
@@ -201,6 +238,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (sourceGone(pid, sourceId)) return setProc(IDLE);
         await updateProject(pid, (p) => patchSource(p, sourceId, (src) => applyProcessed(src, segs, o.label, Date.now(), historyPushed)));
         bumpStage(pid, "processed");
+        extractEntitiesBg(pid, segs);
         // Yeni AI metni geldiyse "Anlaşılır" sekmesi de (ayar açıksa) hemen ardından üretilir.
         if (kind !== "clarify" && segs.length && settingsRef.current.autoClarify && (await clarifyRef.current(pid, sourceId, false))) return;
         setProc(IDLE);
@@ -225,7 +263,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (runRef.current === pipeline) runRef.current = null;
       }
     },
-    [settingsRef, openSettings, bumpStage, updateProject, sourceGone],
+    [settingsRef, openSettings, bumpStage, extractEntitiesBg, updateProject, sourceGone],
   );
 
   /** Çoklu video sentezini (plan + akıcı script yazımı) yürütür ve sonucu birleşik sekmeye yazar. */
@@ -277,6 +315,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
           return q;
         });
         bumpStage(pid, "processed");
+        extractEntitiesBg(pid, res.segments);
         if (res.segments.length && settingsRef.current.autoClarify && (await clarifyRef.current(pid, mixSourceId, false))) return;
         setProc(IDLE);
       } catch (e: any) {
@@ -309,7 +348,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (runRef.current === pipeline) runRef.current = null;
       }
     },
-    [settingsRef, openSettings, bumpStage, updateProject, sourceGone],
+    [settingsRef, openSettings, bumpStage, extractEntitiesBg, updateProject, sourceGone],
   );
 
   /** Açık projenin etkin kaynağı için AI işlemesi. */
@@ -731,7 +770,10 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (runRef.current !== job) return;
         if (cancelled) throw new Error("İptal edildi");
         if (!result.length || !result.some((s) => s.text.trim())) throw new Error("AI boş metin döndürdü");
-        if (!sourceGone(p.id, src.id)) await updateProject(p.id, (q) => patchSource(q, src.id, (s) => applyProcessed(s, result, "AI ile düzenleme")));
+        if (!sourceGone(p.id, src.id)) {
+          await updateProject(p.id, (q) => patchSource(q, src.id, (s) => applyProcessed(s, result, "AI ile düzenleme")));
+          extractEntitiesBg(p.id, result);
+        }
         setProc(IDLE);
       } catch (e: any) {
         if (runRef.current !== job) return;
@@ -740,7 +782,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (runRef.current === job) runRef.current = null;
       }
     },
-    [projectRef, settingsRef, openSettings, updateProject, sourceGone],
+    [projectRef, settingsRef, openSettings, extractEntitiesBg, updateProject, sourceGone],
   );
 
   const editText = useCallback((sourceId: string, segments: Segment[]) => {
@@ -926,7 +968,11 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   );
 
   // Pencere kapanırken çalışan işlem iptal edilsin.
-  useEffect(() => () => runRef.current?.cancel(), []);
+  useEffect(() => () => {
+    runRef.current?.cancel();
+    for (const entry of entityRunsRef.current) entry.cancel();
+    entityRunsRef.current.clear();
+  }, []);
 
   return {
     proc,

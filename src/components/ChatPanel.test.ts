@@ -132,6 +132,7 @@ describe("ChatPanel (orta sohbet ve birleşik Açıkla)", () => {
           onPickSubtitle: () => {},
           onRestore: () => {},
           onToast: () => {},
+          onReplaceLeft: () => {},
         }),
       ),
     );

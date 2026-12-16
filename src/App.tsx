@@ -25,6 +25,7 @@ import { exportTimed } from "./lib/timed";
 import { refreshWhisper, subscribeWhisper, sttReady, whisperStatus } from "./lib/stt";
 import { keysClaimed } from "./lib/keyScope";
 import { extractSeedQuery, isFindShortcut, resolveTargetPane, type PaneId, type PaneSearchRequest } from "./lib/paneSearch";
+import { applyLeftReplace } from "./lib/leftReplace";
 import { disfluentWords } from "./lib/disfluency";
 import type { ChatMessage, ImageMeta, Insight, Settings, TimedDoc, VoiceTake } from "./lib/types";
 import { playVideoAt, videoIdOf } from "./lib/youtube";
@@ -644,6 +645,26 @@ export default function App() {
     (sourceId: string, chat: ChatMessage[]) => mutate((p) => patchSource(p, sourceId, (s) => ({ ...s, chat }))),
     [mutate],
   );
+  // Sol paneldeki tüm kaynaklarda büyük/küçük harf duyarsız bul-değiştir (özel isim renkleri korunur).
+  const onReplaceLeft = useCallback(
+    (find: string, replacement: string) => {
+      let segmentCount = 0;
+      let totalCount = 0;
+      mutate((p) => {
+        const res = applyLeftReplace(p, find, replacement);
+        segmentCount = res.segmentCount;
+        totalCount = res.totalCount;
+        return res.totalCount > 0 ? res.project : p;
+      });
+      if (totalCount === 0) {
+        toast(`"${find}" için eşleşme bulunamadı`, "error");
+        return;
+      }
+      const shown = segmentCount || totalCount;
+      toast(`"${find}" → "${replacement}" (${shown} değişiklik)`);
+    },
+    [mutate, toast],
+  );
   const onSelectSource = useCallback((id: string) => mutate((p) => (p.activeSourceId === id ? p : { ...p, activeSourceId: id })), [mutate]);
   const onDoc = useCallback((doc: any) => mutate((p) => ({ ...p, editorDoc: doc }), false), [mutate]);
   const onTimed = useCallback((doc: TimedDoc) => mutate((p) => ({ ...p, timed: doc })), [mutate]);
@@ -756,6 +777,7 @@ export default function App() {
               onPickSubtitle={pipe.pickSubtitle}
               onRestore={pipe.restoreVersion}
               onToast={toast}
+              onReplaceLeft={onReplaceLeft}
               searchRequest={leftSearchReq}
             />
           </div>

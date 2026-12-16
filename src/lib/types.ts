@@ -130,6 +130,12 @@ export interface VoiceTake {
   stt?: { lang: string; text: string; words: VoiceWord[] } | null;
 }
 
+/** Sol panelde renklendirilen özel isim / yabancı terim (değiştirme sonrası renk korunur). */
+export interface LeftEntity {
+  term: string;
+  colorIdx: number;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -139,6 +145,8 @@ export interface Project {
   sources: Source[];
   activeSourceId: string;
   editorDoc: any | null; // TipTap JSON
+  /** Sol panelde renklendirilen özel isim ve yabancı terimler (sabit renk indeksli). */
+  leftEntities?: LeftEntity[];
   /** Senaryodaki yabancı kelimelerin Türkçe okunuşları (kelime → okunuş); kopyalanan metne dahil edilmez. */
   pronunciations?: Record<string, string>;
   /** Kullanıcının okunuşunu kaldırdığı kelimeler (otomatik analiz tekrar eklemez). */

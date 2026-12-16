@@ -15,6 +15,8 @@ import { TextEditDialog } from "./TextEditDialog";
 import { SpeakIcon } from "./SpeakIcon";
 import { PaneSearchBar, renderHighlightedText, SearchIcon, usePaneSearch } from "./PaneSearchBar";
 import { clampMatchIndex, findMatchesInText, type IndexedMatch, type PaneSearchRequest } from "../lib/paneSearch";
+import { findEntityRangesInText, resolveLeftEntities, type EntityMatch } from "../lib/leftEntities";
+import { LeftReplaceDialog } from "./LeftReplaceDialog";
 
 /** Seslendirme tek seferde en fazla bu kadar karakteri okur (sağ panelle aynı sınır). */
 const SPEAK_MAX_CHARS = 200;
@@ -56,6 +58,8 @@ interface Props {
   onPickSubtitle: () => void;
   onRestore: (index: number) => void;
   onToast: (msg: string, kind?: "error" | "info") => void;
+  /** Projedeki tüm sol panel metinlerinde büyük/küçük harf duyarsız bul-değiştir uygular. */
+  onReplaceLeft: (find: string, replacement: string) => void;
   searchRequest?: PaneSearchRequest | null;
 }
 
@@ -77,6 +81,49 @@ interface ParaOpts {
   cur: { start: number; end: number } | null;
   hits?: IndexedMatch[];
   activeHit?: number;
+  entities?: EntityMatch[];
+}
+
+/** Başlık metninde hem özel isim/yabancı terim renklerini hem Ctrl+F arama vurgularını birlikte üretir. */
+function renderTitleWithEntities(
+  text: string,
+  entities: EntityMatch[] | undefined,
+  hits: IndexedMatch[] | undefined,
+  activeHit: number,
+): React.ReactNode {
+  if (!entities?.length) return renderHighlightedText(text, hits, activeHit);
+  const cuts = new Set<number>([0, text.length]);
+  for (const e of entities) cuts.add(e.start).add(e.end);
+  for (const h of hits ?? []) cuts.add(h.start).add(h.end);
+  const pts = [...cuts].filter((c) => c >= 0 && c <= text.length).sort((a, b) => a - b);
+  const out: React.ReactNode[] = [];
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const a = pts[k];
+    const b = pts[k + 1];
+    if (a === b) continue;
+    const piece = text.slice(a, b);
+    const ent = entities.find((e) => a >= e.start && a < e.end);
+    const hit = hits?.find((h) => a >= h.start && a < h.end);
+    let node: React.ReactNode = ent ? (
+      <span className={`ent-term ent-c${ent.colorIdx}`} data-entity={ent.term}>
+        {piece}
+      </span>
+    ) : (
+      piece
+    );
+    if (hit) {
+      node = (
+        <mark
+          className={"search-hit" + (hit.index === activeHit ? " search-hit-active" : "")}
+          data-search-hit={a === hit.start ? hit.index : undefined}
+        >
+          {node}
+        </mark>
+      );
+    }
+    out.push(<span key={k}>{node}</span>);
+  }
+  return out;
 }
 
 const fmtClock = (sec: number) => {
@@ -104,6 +151,7 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
   for (const m of o.marks ?? []) if (m.para === o.para && m.start <= text.length) cuts.add(m.start);
   if (o.cur) cuts.add(o.cur.start).add(o.cur.end);
   for (const h of o.hits ?? []) cuts.add(h.start).add(h.end);
+  for (const e of o.entities ?? []) cuts.add(e.start).add(e.end);
   const pts = [...cuts].filter((c) => c >= 0 && c <= text.length).sort((a, b) => a - b);
 
   const mixed = isMixedSource(o.source);
@@ -116,10 +164,18 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
     const ins = ivs.find((i) => a >= i.start && a < i.end);
     const inCur = !!o.cur && a >= o.cur.start && a < o.cur.end;
     const hit = o.hits?.find((h) => a >= h.start && a < h.end);
+    const ent = o.entities?.find((e) => a >= e.start && a < e.end);
     const mark = markAt(o.marks, o.para, a);
     const srcId = mark ? resolveMarkSourceId(o.source, mark) : null;
     const tip = mixed && mark ? `${mark.sourceTag ?? "Video"} · ${fmtClock(mark.t)} (oynatmak için çift tıkla)` : undefined;
-    let node: React.ReactNode = inCur ? <span className="cur">{piece}</span> : piece;
+    let node: React.ReactNode = ent ? (
+      <span className={`ent-term ent-c${ent.colorIdx}`} data-entity={ent.term}>
+        {piece}
+      </span>
+    ) : (
+      piece
+    );
+    if (inCur) node = <span className="cur">{node}</span>;
     if (hit) {
       node = (
         <mark
@@ -307,6 +363,7 @@ export function LeftPane({
   onPickSubtitle,
   onRestore,
   onToast,
+  onReplaceLeft,
   searchRequest,
 }: Props) {
   const source = activeSource(project);
@@ -317,6 +374,7 @@ export function LeftPane({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
+  const [replaceSeed, setReplaceSeed] = useState<string | null>(null);
   const [sel, setSel] = useState<Sel | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [live, setLive] = useState<{ id: string; text: string; error?: string } | null>(null);
@@ -331,6 +389,27 @@ export function LeftPane({
   insightsRef.current = source.insights;
 
   const paras = useMemo(() => new Map(segments.map((s) => [s.id, paragraphsOf(s.text)])), [segments]);
+
+  // Sol panelde renklendirilecek özel isim & yabancı terimler (AI çıkarımı + sağ panel okunuşları).
+  const leftEntities = useMemo(
+    () => resolveLeftEntities(project.leftEntities, project.pronunciations),
+    [project.leftEntities, project.pronunciations],
+  );
+  const entityMatches = useMemo(() => {
+    const titles = new Map<string, EntityMatch[]>();
+    const paraMap = new Map<string, EntityMatch[]>();
+    if (!leftEntities.length) return { titles, paras: paraMap };
+    for (const seg of segments) {
+      const tm = findEntityRangesInText(seg.title, leftEntities);
+      if (tm.length) titles.set(seg.id, tm);
+      const list = paras.get(seg.id) ?? [];
+      for (let pi = 0; pi < list.length; pi++) {
+        const pm = findEntityRangesInText(list[pi], leftEntities);
+        if (pm.length) paraMap.set(`${seg.id}:${pi}`, pm);
+      }
+    }
+    return { titles, paras: paraMap };
+  }, [segments, paras, leftEntities]);
 
   const search = usePaneSearch({
     request: searchRequest,
@@ -380,6 +459,7 @@ export function LeftPane({
     setAdding(false);
     setCustomOpen(false);
     setEditOpen(false);
+    setReplaceSeed(null);
   }, [project.id, source.id]);
 
   const readSelection = useCallback(() => {
@@ -468,6 +548,14 @@ export function LeftPane({
     void speak(sel.quote).then((ok) => ok || onToast("Ses çalınamadı (internet bağlantısını kontrol et)", "error"));
   };
 
+  // Seçili kelime veya ifadeyi tüm sol metinlerde toplu değiştirmek için iletişim kutusunu açar.
+  const openReplaceSel = () => {
+    if (!sel) return;
+    setReplaceSeed(sel.quote);
+    window.getSelection()?.removeAllRanges();
+    setSel(null);
+  };
+
   // Orta paneldeki gömülü video: çalan cümlenin vurgusu (çoklu scriptte etkin videoya göre eşleşir).
   const vs = useSyncExternalStore(subscribeVideo, getVideoState, getVideoState);
   const mixed = isMixedSource(source);
@@ -536,8 +624,8 @@ export function LeftPane({
     onPlayMark(targetSrcId, t, end);
   };
 
-  // Seçim balonu ekranın dışına taşmasın diye yatay konumu sınırlanır (üç düğme ~250px).
-  const selLeft = sel ? Math.min(Math.max(sel.rect.left + sel.rect.width / 2, 130), window.innerWidth - 130) : 0;
+  // Seçim balonu ekranın dışına taşmasın diye yatay konumu sınırlanır.
+  const selLeft = sel ? Math.min(Math.max(sel.rect.left + sel.rect.width / 2, 165), window.innerWidth - 165) : 0;
 
   const contextOf = (i: Insight) => {
     const list = paras.get(i.segmentId) ?? [];
@@ -963,7 +1051,7 @@ export function LeftPane({
                   style={{ background: st.bg }}
                 >
                   <div className="seg-label" style={{ color: st.label }}>
-                    <span>{renderHighlightedText(seg.title, searchHits.titles.get(seg.id), activeHit)}</span>
+                    <span>{renderTitleWithEntities(seg.title, entityMatches.titles.get(seg.id), searchHits.titles.get(seg.id), activeHit)}</span>
                     {segTags.length > 0 && (
                       <span className="seg-sources">
                         {segTags.map((tag) => {
@@ -1008,6 +1096,7 @@ export function LeftPane({
                             : null,
                         hits: searchHits.paras.get(`${seg.id}:${pi}`),
                         activeHit,
+                        entities: entityMatches.paras.get(`${seg.id}:${pi}`),
                       })}
                     </p>
                   ))}
@@ -1025,6 +1114,7 @@ export function LeftPane({
           onMouseDown={(e) => e.preventDefault()}
         >
           <button onClick={explain}>✦ Açıkla</button>
+          <button className="speak" onClick={openReplaceSel} title="Seçili metni tüm sol kaynaklarda büyük/küçük harf duyarsız değiştir">Değiştir</button>
           {sel.quote.length <= SPEAK_MAX_CHARS && /\p{L}/u.test(sel.quote) && (
             <button className="speak" onClick={speakSel} title="Seçili metni dinle" aria-label="Seçili metni dinle">
               <SpeakIcon />
@@ -1035,6 +1125,16 @@ export function LeftPane({
       )}
 
       {editOpen && !proc.running && <TextEditDialog segments={source.segments} onApply={(next) => onEditText(source.id, next)} onClose={() => setEditOpen(false)} />}
+
+      {replaceSeed !== null && (
+        <LeftReplaceDialog
+          project={project}
+          entities={leftEntities}
+          initialFind={replaceSeed}
+          onApply={onReplaceLeft}
+          onClose={() => setReplaceSeed(null)}
+        />
+      )}
 
       {customOpen && (
         <PromptDialog
