@@ -9,6 +9,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { SubtitlePicker } from "./components/SubtitlePicker";
 import { TopBar } from "./components/TopBar";
 import { VideoPanel } from "./components/VideoPanel";
+import { ChatPanel, type ChatExplainRequest } from "./components/ChatPanel";
 import { usePipeline } from "./hooks/usePipeline";
 import { useVideoStats } from "./hooks/useVideoStats";
 import { useProjectStore, type PipelineLifecycle } from "./hooks/useProjectStore";
@@ -29,10 +30,24 @@ import type { ChatMessage, ImageMeta, Insight, Settings, TimedDoc, VoiceTake } f
 import { playVideoAt, videoIdOf } from "./lib/youtube";
 import { DEFAULT_SETTINGS } from "./lib/settingsDefaults";
 import { aiSummary, modelChoices, normalizeCli } from "./lib/ai";
+import { CENTER_CHAT_FALLBACK_RATIO, clampCenterChatRatio, resolveCenterChatHeight } from "./lib/chat";
 
 const DEFAULTS = DEFAULT_SETTINGS;
 const CLEANUP_SNOOZE_KEY = "sa.cleanupSnoozedUntil";
+const CENTER_CHAT_OPEN_KEY = "sa.chatOpen";
+const CENTER_CHAT_H_KEY = "sa.centerChatH";
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function loadCenterChatRatio(): number | null {
+  try {
+    const raw = localStorage.getItem(CENTER_CHAT_H_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0.1 && n < 0.96 ? n : null;
+  } catch {
+    return null;
+  }
+}
 
 function previousMonth(now: Date): number {
   const cutoff = new Date(now);
@@ -90,6 +105,14 @@ export default function App() {
   const [rightSearchReq, setRightSearchReq] = useState<PaneSearchRequest | null>(null);
   /** Çoklu video birleşik sekmesindeyken orta panelde seçili olan kaynak videonun kimliği. */
   const [mixVideoId, setMixVideoId] = useState<string | null>(null);
+  /** Orta panelde açılan AI sohbet ("Sor" / "Açıkla") durumu ve dikey yeniden boyutlandırma. */
+  const [chatOpen, setChatOpen] = useState(() => localStorage.getItem(CENTER_CHAT_OPEN_KEY) === "1");
+  const [chatFocusTick, setChatFocusTick] = useState(0);
+  const [chatExplainReq, setChatExplainReq] = useState<ChatExplainRequest | null>(null);
+  const [chatCustomRatio, setChatCustomRatio] = useState<number | null>(loadCenterChatRatio);
+  const [draggingChat, setDraggingChat] = useState(false);
+  const midRef = useRef<HTMLDivElement>(null);
+  const [midMetrics, setMidMetrics] = useState({ containerHeight: 0, playerHeight: 0 });
 
   const settingsSaver = useMemo(() => createAutosaver<Settings>((s) => api.saveSettings(s), () => {}, 500), []);
 
@@ -429,6 +452,7 @@ export default function App() {
   const source = project ? activeSource(project) : null;
   useEffect(() => {
     setMixVideoId(null);
+    setChatExplainReq(null);
   }, [project?.id]);
 
   // Çoklu video sekmesinde orta panel seçili kaynak videoyu (yoksa ilk oynatılabilir kaynağı) gösterir.
@@ -464,8 +488,132 @@ export default function App() {
     () => [...new Set(videoSegments.flatMap((s) => (s.marks ?? []).map((m) => m.t)))].sort((a, b) => a - b),
     [videoSegments],
   );
+  const effectiveSegments = useMemo(() => {
+    if (!source) return [];
+    return pipe.proc.sourceId === source.id && pipe.proc.live ? pipe.proc.live : source.segments;
+  }, [source, pipe.proc.sourceId, pipe.proc.live]);
+
+  const chatSourceLegend = useMemo(() => {
+    if (!project || !source || !isMixedSource(source)) return undefined;
+    const list = (source.mixedFrom ?? [])
+      .map((ref) => {
+        const s = project.sources.find((x) => x.id === ref.sourceId);
+        if (!s) return null;
+        return { tag: ref.tag, title: s.title.trim() || sourceLabel(s, project.sources.indexOf(s)) };
+      })
+      .filter((x): x is { tag: string; title: string } => !!x);
+    return list.length ? list : undefined;
+  }, [project, source]);
+
   const hasVideoPane = !!videoSource && !!videoIdOf(videoSource.url);
-  const { splitRef, L, M, startDrag } = useSplitLayout(settings, patchSettings, hasVideoPane);
+  const showCenterChat = chatOpen && !!source && effectiveSegments.length > 0;
+  const hasCenterPane = hasVideoPane || showCenterChat;
+  const { splitRef, L, M, startDrag } = useSplitLayout(settings, patchSettings, hasCenterPane);
+
+  const videoKey = videoSource ? (videoIdOf(videoSource.url) ?? videoSource.id) : "";
+  useEffect(() => {
+    const mid = midRef.current;
+    if (!mid || !hasVideoPane || !showCenterChat) return;
+    const measure = () => {
+      const containerHeight = mid.clientHeight;
+      const head = mid.querySelector<HTMLElement>(".video-pane > .pane-head");
+      const playerTop = mid.querySelector<HTMLElement>(".video-player-top");
+      const playerHeight = (head?.offsetHeight ?? 0) + (playerTop?.offsetHeight ?? 0);
+      setMidMetrics((prev) =>
+        prev.containerHeight === containerHeight && prev.playerHeight === playerHeight
+          ? prev
+          : { containerHeight, playerHeight },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(mid);
+    const head = mid.querySelector<HTMLElement>(".video-pane > .pane-head");
+    const playerTop = mid.querySelector<HTMLElement>(".video-player-top");
+    if (head) ro.observe(head);
+    if (playerTop) ro.observe(playerTop);
+    return () => ro.disconnect();
+  }, [hasVideoPane, showCenterChat, videoKey, view, project?.id, source?.id]);
+
+  useEffect(() => {
+    if (!showCenterChat || !hasVideoPane) return;
+    const sc = midRef.current?.querySelector<HTMLElement>(".video-scroll");
+    if (sc && sc.scrollTop > 0) sc.scrollTop = 0;
+  }, [showCenterChat, hasVideoPane]);
+
+  const closeCenterChat = useCallback(() => {
+    setChatOpen(false);
+    localStorage.setItem(CENTER_CHAT_OPEN_KEY, "0");
+  }, []);
+
+  const toggleCenterChat = useCallback(() => {
+    setChatOpen((prev) => {
+      const next = !prev;
+      localStorage.setItem(CENTER_CHAT_OPEN_KEY, next ? "1" : "0");
+      if (next) setChatFocusTick((n) => n + 1);
+      return next;
+    });
+  }, []);
+
+  const explainInChat = useCallback(
+    (quote: string, context: string) => {
+      const p = projectRef.current;
+      if (!p) return;
+      const src = activeSource(p);
+      setChatOpen(true);
+      localStorage.setItem(CENTER_CHAT_OPEN_KEY, "1");
+      setChatExplainReq((prev) => ({ id: (prev?.id ?? 0) + 1, sourceId: src.id, quote, context }));
+    },
+    [projectRef],
+  );
+
+  const consumeExplain = useCallback((id: number) => {
+    setChatExplainReq((cur) => (cur?.id === id ? null : cur));
+  }, []);
+
+  const startCenterChatDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const mid = midRef.current;
+    if (!mid) return;
+    e.preventDefault();
+    const r = mid.getBoundingClientRect();
+    if (!(r.height > 0)) return;
+    const startY = e.clientY;
+    let moved = false;
+    let ratio = clampCenterChatRatio(r.bottom - startY, r.height);
+    setDraggingChat(true);
+    const move = (ev: PointerEvent) => {
+      if (!moved && Math.abs(ev.clientY - startY) < 2) return;
+      moved = true;
+      ratio = clampCenterChatRatio(r.bottom - ev.clientY, r.height);
+      setChatCustomRatio(ratio);
+    };
+    const up = () => {
+      setDraggingChat(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (moved) localStorage.setItem(CENTER_CHAT_H_KEY, String(ratio));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }, []);
+
+  const resetCenterChatHeight = useCallback(() => {
+    setChatCustomRatio(null);
+    localStorage.removeItem(CENTER_CHAT_H_KEY);
+  }, []);
+
+  const centerChatPx = resolveCenterChatHeight({
+    containerHeight: midMetrics.containerHeight,
+    playerHeight: midMetrics.playerHeight,
+    customRatio: chatCustomRatio,
+  });
+  const centerChatHeightStyle =
+    centerChatPx != null
+      ? `${centerChatPx}px`
+      : `${Math.round((chatCustomRatio ?? CENTER_CHAT_FALLBACK_RATIO) * 100)}%`;
 
   const onPlayMark = useCallback(
     (targetSourceId: string, from: number, to?: number) => {
@@ -576,7 +724,7 @@ export default function App() {
             ref={leftWrapRef}
             onFocusCapture={() => { lastPaneRef.current = "left"; }}
             onPointerDownCapture={() => { lastPaneRef.current = "left"; }}
-            style={{ width: `${(hasVideoPane ? L : settings.splitRatio) * 100}%` }}
+            style={{ width: `${(hasCenterPane ? L : settings.splitRatio) * 100}%` }}
           >
             <LeftPane
               project={project}
@@ -586,7 +734,9 @@ export default function App() {
               queued={pipe.queue.some((j) => j.sourceId === source.id)}
               onDequeue={() => pipe.dequeue(source.id)}
               onInsights={onInsights}
-              onChat={onChat}
+              chatOpen={chatOpen}
+              onToggleChat={toggleCenterChat}
+              onExplainInChat={explainInChat}
               onReprocess={pipe.reprocess}
               onCustomRun={pipe.customRun}
               onClarify={pipe.clarify}
@@ -610,22 +760,66 @@ export default function App() {
             />
           </div>
           <div className="divider" onPointerDown={startDrag("left")} />
-          {hasVideoPane && videoSource && (
+          {hasCenterPane && (
             <>
-              <div className="split-mid" style={{ width: `${M * 100}%` }}>
-                <VideoPanel
-                  key={videoIdOf(videoSource.url) ?? videoSource.id}
-                  url={videoSource.url}
-                  title={videoSource.title.trim() || project.title}
-                  marks={videoMarks}
-                  transcriptRaw={videoSource.transcriptRaw}
-                  origLang={subtitleLang(videoSource)}
-                  segments={videoSegments}
-                  chaptersTr={videoSource.chaptersTr}
-                  onChaptersTr={(v) => mutate((p) => patchSource(p, videoSource.id, (x) => ({ ...x, chaptersTr: v })))}
-                  settings={settings}
-                  onToast={toast}
-                />
+              <div
+                className={"split-mid" + (draggingChat ? " dragging-chat" : "")}
+                ref={midRef}
+                style={{ width: `${M * 100}%` }}
+              >
+                {hasVideoPane && videoSource && (
+                  <div className="center-video-wrap">
+                    <VideoPanel
+                      key={videoKey}
+                      url={videoSource.url}
+                      title={videoSource.title.trim() || project.title}
+                      marks={videoMarks}
+                      transcriptRaw={videoSource.transcriptRaw}
+                      origLang={subtitleLang(videoSource)}
+                      segments={videoSegments}
+                      chaptersTr={videoSource.chaptersTr}
+                      onChaptersTr={(v) => mutate((p) => patchSource(p, videoSource.id, (x) => ({ ...x, chaptersTr: v })))}
+                      settings={settings}
+                      onToast={toast}
+                    />
+                  </div>
+                )}
+                {showCenterChat && (
+                  <>
+                    {hasVideoPane && (
+                      <div
+                        className="chat-divider"
+                        role="separator"
+                        aria-orientation="horizontal"
+                        aria-label="Sohbet paneli yüksekliğini ayarla"
+                        onPointerDown={startCenterChatDrag}
+                        onDoubleClick={resetCenterChatHeight}
+                        title="Sürükleyerek boyutlandır (çift tıkla varsayılana dön)"
+                      />
+                    )}
+                    <div
+                      className={"chat-wrap" + (hasVideoPane ? " center-chat-dock" : " center-chat-full")}
+                      style={hasVideoPane ? { height: centerChatHeightStyle } : undefined}
+                    >
+                      <ChatPanel
+                        key={source.id}
+                        sourceId={source.id}
+                        title={source.title.trim() || project.title}
+                        segments={effectiveSegments}
+                        messages={source.chat ?? []}
+                        settings={settings}
+                        models={modelChoices(settings, models)}
+                        sourceLegend={chatSourceLegend}
+                        explainRequest={chatExplainReq}
+                        onConsumeExplain={consumeExplain}
+                        focusTick={chatFocusTick}
+                        onChange={(msgs) => onChat(source.id, msgs)}
+                        onClose={closeCenterChat}
+                        onToast={toast}
+                      />
+                    </div>
+                  </>
+                )}
               </div>
               <div className="divider" onPointerDown={startDrag("right")} />
             </>

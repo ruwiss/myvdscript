@@ -6,9 +6,8 @@ import { markAt, paragraphsOf, sentenceAtTime } from "../lib/segmentParser";
 import { activeSource, isMixedSource, rawSourcesOf, resolveMarkSourceId, sourceLabel } from "../lib/sources";
 import { speak } from "../lib/speech";
 import { VOICE_RECORD_EVENT } from "../lib/voice";
-import type { ChatMessage, Insight, ProcState, Project, SentenceMark, Segment, Settings, Source } from "../lib/types";
+import type { Insight, ProcState, Project, SentenceMark, Segment, Settings, Source } from "../lib/types";
 import { extractVideoLinks, getVideoState, subscribeVideo, videoIdOf } from "../lib/youtube";
-import { ChatPanel } from "./ChatPanel";
 import { PromptDialog } from "./Dialogs";
 import { aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
 import { InsightCard } from "./InsightCard";
@@ -29,7 +28,9 @@ interface Props {
   queued: boolean;
   onDequeue: () => void;
   onInsights: (sourceId: string, insights: Insight[]) => void;
-  onChat: (sourceId: string, chat: ChatMessage[]) => void;
+  chatOpen: boolean;
+  onToggleChat: () => void;
+  onExplainInChat: (quote: string, context: string) => void;
   onReprocess: () => void;
   onEditText: (sourceId: string, segments: Segment[]) => void;
   onCustomRun: (prompt: string) => void;
@@ -284,7 +285,9 @@ export function LeftPane({
   queued,
   onDequeue,
   onInsights,
-  onChat,
+  chatOpen,
+  onToggleChat,
+  onExplainInChat,
   onReprocess,
   onCustomRun,
   onClarify,
@@ -323,9 +326,6 @@ export function LeftPane({
   const [activeSeg, setActiveSeg] = useState(0);
   const [adding, setAdding] = useState(false);
   const runRef = useRef<{ id: string; cancel: () => void } | null>(null);
-  const [chatOpen, setChatOpen] = useState(() => localStorage.getItem("sa.chatOpen") === "1");
-  const [chatQuote, setChatQuote] = useState<string | null>(null);
-  const [chatH, setChatH] = useState(() => Number(localStorage.getItem("sa.chatH")) || 0.42);
   const paneRef = useRef<HTMLDivElement>(null);
   const insightsRef = useRef(source.insights);
   insightsRef.current = source.insights;
@@ -380,7 +380,6 @@ export function LeftPane({
     setAdding(false);
     setCustomOpen(false);
     setEditOpen(false);
-    setChatQuote(null);
   }, [project.id, source.id]);
 
   const readSelection = useCallback(() => {
@@ -454,58 +453,14 @@ export function LeftPane({
     [settings, onInsights, source.id],
   );
 
+  // Seçili metni ayrı bir kart yerine orta sohbet ("Sor") panelinde açıklatır.
   const explain = () => {
     if (!sel) return;
     if (!aiReady(settings)) return onToast(aiNotReadyMsg(settings), "error");
-    const insight: Insight = {
-      id: crypto.randomUUID(),
-      segmentId: sel.segmentId,
-      para: sel.para,
-      start: sel.start,
-      end: sel.end,
-      quote: sel.quote,
-      results: [],
-    };
-    onInsights(source.id, [...source.insights, insight]);
-    insightsRef.current = [...insightsRef.current, insight];
-    setActiveId(insight.id);
+    const { quote, context } = sel;
     window.getSelection()?.removeAllRanges();
     setSel(null);
-    runInsight(insight, insightModelOf(settings), sel.context);
-  };
-
-  const toggleChat = (open = !chatOpen) => {
-    setChatOpen(open);
-    localStorage.setItem("sa.chatOpen", open ? "1" : "0");
-  };
-
-  // Seçili metni alıntı olarak sohbete ekler.
-  const askSel = () => {
-    if (!sel) return;
-    setChatQuote(sel.quote);
-    toggleChat(true);
-    window.getSelection()?.removeAllRanges();
-    setSel(null);
-  };
-
-  // Sohbet bölmesinin yüksekliğini sürükleyerek ayarla (sol panelin oranı olarak).
-  const startChatDrag = (e: React.PointerEvent) => {
-    const pane = paneRef.current;
-    if (!pane) return;
-    e.preventDefault();
-    const r = pane.getBoundingClientRect();
-    let h = chatH;
-    const move = (ev: PointerEvent) => {
-      h = Math.min(0.85, Math.max(0.18, (r.bottom - ev.clientY) / r.height));
-      setChatH(h);
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      localStorage.setItem("sa.chatH", String(h));
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    onExplainInChat(quote, context);
   };
 
   const speakSel = () => {
@@ -514,7 +469,7 @@ export function LeftPane({
   };
 
   // Orta paneldeki gömülü video: çalan cümlenin vurgusu (çoklu scriptte etkin videoya göre eşleşir).
-  const vs = useSyncExternalStore(subscribeVideo, getVideoState);
+  const vs = useSyncExternalStore(subscribeVideo, getVideoState, getVideoState);
   const mixed = isMixedSource(source);
   const activeVideoSrc = mixed
     ? (project.sources.find((s) => s.id === activeVideoSourceId) ?? null)
@@ -692,8 +647,8 @@ export function LeftPane({
         {segments.length > 0 && (
           <button
             className={"btn small chat-toggle" + (chatOpen ? " on" : "")}
-            onClick={() => toggleChat()}
-            title="Bu metin hakkında AI'a soru sor"
+            onClick={onToggleChat}
+            title="Bu metin hakkında AI'a soru sor (orta panelde açılır)"
           >
             ✦ Sor{(source.chat?.length ?? 0) > 0 ? ` (${Math.ceil((source.chat?.length ?? 0) / 2)})` : ""}
           </button>
@@ -1063,28 +1018,6 @@ export function LeftPane({
         </div>
       </div>
 
-      {chatOpen && segments.length > 0 && (
-        <>
-          <div className="chat-divider" onPointerDown={startChatDrag} title="Sürükleyerek boyutlandır" />
-          <div className="chat-wrap" style={{ height: `${chatH * 100}%` }}>
-            <ChatPanel
-              key={source.id}
-              title={source.title.trim() || project.title}
-              segments={segments}
-              messages={source.chat ?? []}
-              settings={settings}
-              models={models}
-              sourceLegend={mixed ? mixLegend.map((x) => ({ tag: x.tag, title: x.title })) : undefined}
-              quote={chatQuote}
-              onClearQuote={() => setChatQuote(null)}
-              onChange={(msgs) => onChat(source.id, msgs)}
-              onClose={() => toggleChat(false)}
-              onToast={onToast}
-            />
-          </div>
-        </>
-      )}
-
       {sel && (
         <div
           className="sel-pop"
@@ -1092,7 +1025,6 @@ export function LeftPane({
           onMouseDown={(e) => e.preventDefault()}
         >
           <button onClick={explain}>✦ Açıkla</button>
-          <button className="speak" onClick={askSel} title="Seçili metni alıntılayarak AI'a soru sor">Sor</button>
           {sel.quote.length <= SPEAK_MAX_CHARS && /\p{L}/u.test(sel.quote) && (
             <button className="speak" onClick={speakSel} title="Seçili metni dinle" aria-label="Seçili metni dinle">
               <SpeakIcon />

@@ -1,13 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { streamChat } from "../lib/api";
 import { activeCli, aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
-import { buildChatSystem, chatHistory, chatUserText } from "../lib/chat";
+import { buildChatSystem, buildExplainChatPrompt, chatHistory, chatUserText, EXPLAIN_USER_LABEL } from "../lib/chat";
+import { DEFAULT_INSIGHT_PROMPT } from "../lib/prompts";
 import type { ChatMessage, Segment, Settings } from "../lib/types";
 import { Markdown } from "./Markdown";
 
 const MODEL_KEY = "sa.chatModel";
 
+export interface ChatExplainRequest {
+  id: number;
+  sourceId: string;
+  quote: string;
+  context: string;
+}
+
 interface Props {
+  sourceId: string;
   title: string;
   segments: Segment[];
   messages: ChatMessage[];
@@ -15,16 +24,32 @@ interface Props {
   models: string[];
   /** Çoklu video birleşik scripti için kaynak video listesi (V1, V2…). */
   sourceLegend?: { tag: string; title: string }[];
-  /** Seçim balonundaki "Sor" ile eklenen alıntı. */
-  quote: string | null;
-  onClearQuote: () => void;
+  /** Soldaki panelde "Açıkla" tıklanınca sohbete doğrudan gönderilecek istek. */
+  explainRequest?: ChatExplainRequest | null;
+  onConsumeExplain?: (id: number) => void;
+  /** "Sor" düğmesiyle panel açıldığında giriş kutusuna odaklanmak için sayaç. */
+  focusTick?: number;
   onChange: (msgs: ChatMessage[]) => void;
   onClose: () => void;
   onToast: (msg: string, kind?: "error" | "info") => void;
 }
 
-/** Kaynak metin bağlamında, seçilen modelle çok turlu soru-cevap. */
-export function ChatPanel({ title, segments, messages, settings, models, sourceLegend, quote, onClearQuote, onChange, onClose, onToast }: Props) {
+/** Kaynak metin bağlamında, seçilen modelle çok turlu soru-cevap ve anlık açıklama. */
+export function ChatPanel({
+  sourceId,
+  title,
+  segments,
+  messages,
+  settings,
+  models,
+  sourceLegend,
+  explainRequest,
+  onConsumeExplain,
+  focusTick,
+  onChange,
+  onClose,
+  onToast,
+}: Props) {
   const fallback = insightModelOf(settings);
   // API ve her CLI profili için seçilen sohbet modeli ayrı hatırlanır.
   const cli = activeCli(settings);
@@ -47,10 +72,20 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
   onChangeRef.current = onChange;
   const modelRef = useRef(model || fallback);
   modelRef.current = model || fallback;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const onConsumeExplainRef = useRef(onConsumeExplain);
+  onConsumeExplainRef.current = onConsumeExplain;
+  const explainStateRef = useRef<{ reqId: number; askId: string; running: boolean } | null>(null);
+  const explainPromptsRef = useRef<Map<string, string>>(new Map());
   useEffect(
     () => () => {
+      if (explainStateRef.current) explainStateRef.current.running = false;
       if (!runRef.current) return;
       runRef.current.cancel();
+      runRef.current = null;
       const partial = liveRef.current && !liveRef.current.error ? liveRef.current.text.trim() : "";
       if (partial) {
         onChangeRef.current([
@@ -62,8 +97,8 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
     [],
   );
   useEffect(() => {
-    if (quote) inputRef.current?.focus();
-  }, [quote]);
+    if (focusTick && focusTick > 0) inputRef.current?.focus();
+  }, [focusTick]);
   // Yeni yanıt gelmeye başlayınca yanıtın başına yumuşakça kaydırılır; sonra akış sırasında aşağı çekilmez,
   // böylece uzun yanıt baştan okunabilir. (Soru gönderilince alta inilir ki soru ve "bekleniyor" görünsün.)
   const jumpRef = useRef(false);
@@ -102,7 +137,7 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
   const busy = !!live && !live.error;
 
   /** `before` önceki mesajlar, `ask` cevaplanacak kullanıcı mesajı (listede zaten var). */
-  const run = (before: ChatMessage[], ask: ChatMessage) => {
+  const run = (before: ChatMessage[], ask: ChatMessage, userOverride?: string) => {
     const useModel = model || fallback;
     if (!aiReady(settings)) return onToast(aiNotReadyMsg(settings), "error");
     runRef.current?.cancel();
@@ -113,7 +148,7 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
       model: useModel,
       system: buildChatSystem(title, segments, sourceLegend),
       history: chatHistory(before),
-      user: chatUserText(ask),
+      user: userOverride ?? explainPromptsRef.current.get(ask.id) ?? chatUserText(ask),
       temperature: settings.temperature,
       onText: (t) => setLive({ text: t }),
     });
@@ -124,7 +159,7 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
         runRef.current = null;
         setLive(null);
         const res: ChatMessage = { id: crypto.randomUUID(), role: "assistant", text: text.trim(), model: useModel, createdAt: Date.now() };
-        onChange([...msgsRef.current, res]);
+        onChangeRef.current([...msgsRef.current, res]);
       })
       .catch((e) => {
         if (e.message === "İptal edildi") return;
@@ -133,15 +168,84 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
       });
   };
 
+  const runFnRef = useRef(run);
+  runFnRef.current = run;
+
+  // Soldaki panelden "Açıkla" tıklandığında seçili metni hemen bu sohbette açıklat.
+  useEffect(() => {
+    if (!explainRequest || explainRequest.sourceId !== sourceId) return;
+    const existing = explainStateRef.current;
+    if (existing?.reqId === explainRequest.id && existing.running) return;
+
+    const s = settingsRef.current;
+    if (!aiReady(s)) {
+      onConsumeExplainRef.current?.(explainRequest.id);
+      onToastRef.current(aiNotReadyMsg(s), "error");
+      return;
+    }
+
+    const customGuidance =
+      s.insightPrompt.trim() && s.insightPrompt.trim() !== DEFAULT_INSIGHT_PROMPT.trim()
+        ? s.insightPrompt.trim()
+        : undefined;
+    const promptText = buildExplainChatPrompt(explainRequest.quote, explainRequest.context, customGuidance);
+
+    // Önceki akış sürüyorsa gelen kısmını koruyup durdur.
+    if (runRef.current) {
+      runRef.current.cancel();
+      runRef.current = null;
+      const partial = liveRef.current && !liveRef.current.error ? liveRef.current.text.trim() : "";
+      if (partial) {
+        const saved: ChatMessage = {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: partial + " …",
+          model: modelRef.current,
+          createdAt: Date.now(),
+        };
+        const next = [...msgsRef.current, saved];
+        msgsRef.current = next;
+        onChangeRef.current(next);
+      }
+      setLive(null);
+    }
+
+    const askId = existing?.reqId === explainRequest.id ? existing.askId : crypto.randomUUID();
+    explainPromptsRef.current.set(askId, promptText);
+
+    const existingIdx = msgsRef.current.findIndex((m) => m.id === askId);
+    let before: ChatMessage[];
+    let ask: ChatMessage;
+    if (existingIdx >= 0) {
+      before = msgsRef.current.slice(0, existingIdx);
+      ask = msgsRef.current[existingIdx];
+    } else {
+      before = msgsRef.current;
+      ask = {
+        id: askId,
+        role: "user",
+        text: EXPLAIN_USER_LABEL,
+        quote: explainRequest.quote,
+        createdAt: Date.now(),
+      };
+      const next = [...before, ask];
+      msgsRef.current = next;
+      onChangeRef.current(next);
+    }
+
+    explainStateRef.current = { reqId: explainRequest.id, askId, running: true };
+    onConsumeExplainRef.current?.(explainRequest.id);
+    runFnRef.current(before, ask, promptText);
+  }, [explainRequest, sourceId]);
+
   const send = () => {
     const text = input.trim();
     if (!text || busy) return;
-    const ask: ChatMessage = { id: crypto.randomUUID(), role: "user", text, quote: quote ?? undefined, createdAt: Date.now() };
+    const ask: ChatMessage = { id: crypto.randomUUID(), role: "user", text, createdAt: Date.now() };
     const before = msgsRef.current;
     onChange([...before, ask]);
     msgsRef.current = [...before, ask];
     setInput("");
-    onClearQuote();
     run(before, ask);
   };
 
@@ -151,7 +255,7 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
     runRef.current = null;
     setLive(null);
     // Yarıda kesilen yanıtın gelen kısmı kaybolmasın.
-    if (partial) onChange([...msgsRef.current, { id: crypto.randomUUID(), role: "assistant", text: partial + " …", model, createdAt: Date.now() }]);
+    if (partial) onChange([...msgsRef.current, { id: crypto.randomUUID(), role: "assistant", text: partial + " …", model: modelRef.current, createdAt: Date.now() }]);
   };
 
   // Son kullanıcı sorusunu (sonrasındaki yanıt silinerek) yeniden sorar.
@@ -167,6 +271,8 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
 
   const clear = () => {
     runRef.current?.cancel();
+    runRef.current = null;
+    explainPromptsRef.current.clear();
     setLive(null);
     onChange([]);
   };
@@ -209,7 +315,7 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
       >
         {!messages.length && !live && (
           <div className="chat-empty muted">
-            Bu metin hakkında merak ettiğini sor. Kaynak metnin tamamı bağlam olarak gönderilir; metinde bir yeri seçip <b>Sor</b> diyerek alıntıyla da soru sorabilirsin.
+            Bu metin hakkında merak ettiğini sor. Kaynak metnin tamamı bağlam olarak gönderilir; soldaki metinde bir yeri seçip <b>Açıkla</b> diyerek doğrudan burada açıklatabilirsin.
           </div>
         )}
         {messages.map((m) => (
@@ -245,12 +351,6 @@ export function ChatPanel({ title, segments, messages, settings, models, sourceL
           </div>
         )}
       </div>
-      {quote && (
-        <div className="chat-pending">
-          <span title={quote}>“{quote}”</span>
-          <button className="icon-btn" onClick={onClearQuote} title="Alıntıyı kaldır">✕</button>
-        </div>
-      )}
       <div className="chat-input">
         <textarea
           ref={inputRef}

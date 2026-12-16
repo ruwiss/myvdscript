@@ -366,6 +366,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
         <span className="pane-title">Video</span>
       </div>
       <div className="video-scroll">
+        <div className="video-player-top">
         <div className={"video-frame" + (fs ? " fs" : "")}>
           <iframe
             ref={frameRef}
@@ -517,6 +518,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
                   ? "Video çalarken Türkçe çeviri burada görünür"
                   : "Video çalarken orijinal altyazı burada görünür")}
           </span>
+        </div>
         </div>
 
         <div className="video-info">

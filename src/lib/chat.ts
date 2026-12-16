@@ -42,6 +42,69 @@ export function buildChatSystem(
   return `${CHAT_SYSTEM_PROMPT}\n\n${head}${multi}KAYNAK METİN:\n\n${ctx || "(henüz metin yok)"}`;
 }
 
+/** "Açıkla" düğmesiyle sohbete gönderilen kullanıcı mesajının görünen etiketi. */
+export const EXPLAIN_USER_LABEL = "Bunu kısaca açıkla";
+
+/** Orta paneldeki sohbet bölmesinin boyutlandırma sabitleri. */
+export const CENTER_CHAT_DIVIDER_PX = 7;
+export const CENTER_CHAT_MIN_PX = 160;
+export const CENTER_VIDEO_MIN_PX = 44;
+export const CENTER_CHAT_FALLBACK_RATIO = 0.52;
+
+/**
+ * Seçili metni orta sohbet panelinde açıklatmak için modele gönderilecek kullanıcı istemini kurar.
+ * Çevresindeki bağlamı ve varsa kullanıcının özelleştirdiği açıklama yönergesini ekler.
+ */
+export function buildExplainChatPrompt(quote: string, context?: string, customGuidance?: string): string {
+  const q = quote.replace(/\s+/g, " ").trim();
+  const ctx = context?.trim();
+  const extra = customGuidance?.trim();
+  const parts = [`Seçilen ifade:\n> ${q}`];
+  if (ctx) parts.push(`Çevresindeki metin (bağlam):\n${ctx}`);
+  if (extra) parts.push(`Açıklama yönergesi:\n${extra}`);
+  parts.push(
+    "Yalnızca seçilen ifadenin ne olduğunu (kişi, kurum, ürün, kavram, olay, kaynak vb.) ve bu bağlamda ne anlama geldiğini Türkçe olarak kısaca (en fazla 2-4 cümle) açıkla. Seçilen ifade bir iddia ya da bilgi içeriyorsa doğruluğunu tek cümleyle değerlendir.",
+  );
+  return parts.join("\n\n");
+}
+
+function centerChatBounds(containerHeight: number, dividerPx = CENTER_CHAT_DIVIDER_PX) {
+  const maxChat = Math.max(80, containerHeight - CENTER_VIDEO_MIN_PX - dividerPx);
+  const minChat = Math.min(CENTER_CHAT_MIN_PX, maxChat);
+  return { minChat, maxChat };
+}
+
+/**
+ * Orta paneldeki sohbet kutusunun piksel yüksekliğini hesaplar.
+ * Kullanıcı sürükleyip özel bir oran belirlemediyse (`customRatio == null`),
+ * video oynatıcı alanının (`playerHeight`) altındaki açıklama bölümünü kaplar.
+ */
+export function resolveCenterChatHeight(opts: {
+  containerHeight: number;
+  playerHeight: number;
+  customRatio: number | null;
+  dividerPx?: number;
+}): number | null {
+  const { containerHeight, playerHeight, customRatio, dividerPx = CENTER_CHAT_DIVIDER_PX } = opts;
+  if (!(containerHeight > 0)) return null;
+  const { minChat, maxChat } = centerChatBounds(containerHeight, dividerPx);
+  const desired =
+    customRatio != null
+      ? customRatio * containerHeight
+      : playerHeight > 0
+        ? containerHeight - playerHeight - dividerPx
+        : containerHeight * CENTER_CHAT_FALLBACK_RATIO;
+  return Math.round(Math.min(maxChat, Math.max(minChat, desired)));
+}
+
+/** Sürükleme sırasındaki ham sohbet yüksekliğini geçerli orta panel oranına (0..1) sınırlar. */
+export function clampCenterChatRatio(rawHeightPx: number, containerHeight: number, dividerPx = CENTER_CHAT_DIVIDER_PX): number {
+  if (!(containerHeight > 0)) return CENTER_CHAT_FALLBACK_RATIO;
+  const { minChat, maxChat } = centerChatBounds(containerHeight, dividerPx);
+  const clamped = Math.min(maxChat, Math.max(minChat, rawHeightPx));
+  return clamped / containerHeight;
+}
+
 /** Kullanıcı mesajını (varsa seçili alıntıyla) modele gidecek metne çevirir. */
 export function chatUserText(m: Pick<ChatMessage, "text" | "quote">): string {
   const q = m.quote?.trim();

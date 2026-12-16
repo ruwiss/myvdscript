@@ -67,6 +67,13 @@ describe("VideoPanel player controls", () => {
       // Ensure volume popover is not rendered until clicked
       expect(controlsHtml).not.toContain("vp-vol-pop");
       expect(controlsHtml).not.toContain("vp-vol-range");
+
+      // Player top wrapper sits before video-info so center chat defaults to covering the description area below it
+      const playerTopStart = html.indexOf('<div class="video-player-top">');
+      const infoStart = html.indexOf('<div class="video-info">');
+      expect(playerTopStart).toBeGreaterThan(-1);
+      expect(controlsStart).toBeGreaterThan(playerTopStart);
+      expect(infoStart).toBeGreaterThan(cueStart);
     } finally {
       Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
       Object.defineProperty(globalThis, "localStorage", { value: prevStorage, configurable: true });
