@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StageDef } from "../lib/types";
+import { extractVideoLinks, type ParsedVideoLink } from "../lib/youtube";
 
 function useEsc(onCancel: () => void) {
   useEffect(() => {
@@ -9,28 +10,85 @@ function useEsc(onCancel: () => void) {
   }, [onCancel]);
 }
 
-export function NewProjectDialog({ stages, onBlank, onLink, onCancel }: {
+function shortLinkLabel(item: ParsedVideoLink): string {
+  if (item.videoId) return `youtube.com/watch?v=${item.videoId}`;
+  return item.url.replace(/^https?:\/\/(www\.)?/, "");
+}
+
+export function NewProjectDialog({ stages, onBlank, onLinks, onCancel }: {
   stages: StageDef[];
   onBlank: (title: string, stage: string, note: string) => void;
-  onLink: (url: string) => void;
+  onLinks: (urls: string[], customTitle?: string) => void;
   onCancel: () => void;
 }) {
   const [fromLink, setFromLink] = useState(true);
-  const [url, setUrl] = useState("");
+  const [draft, setDraft] = useState("");
+  const [items, setItems] = useState<ParsedVideoLink[]>([]);
+  const [dupCount, setDupCount] = useState(0);
+  const [multiTitle, setMultiTitle] = useState("");
   const [title, setTitle] = useState("");
   const [stage, setStage] = useState(stages[0]?.id ?? "idea");
   const [note, setNote] = useState("");
-  const canSubmit = Boolean((fromLink ? url : title).trim());
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const parsedDraft = useMemo(() => extractVideoLinks(draft, items), [draft, items]);
+  const effectiveLinks = useMemo(() => [...items, ...parsedDraft.links], [items, parsedDraft.links]);
+  const totalDupCount = dupCount + parsedDraft.duplicateCount;
+  const isMulti = effectiveLinks.length > 1;
+  const canSubmit = fromLink ? effectiveLinks.length > 0 : Boolean(title.trim());
   useEsc(onCancel);
+
+  const commitDraft = () => {
+    if (!parsedDraft.links.length) return;
+    setItems((prev) => [...prev, ...parsedDraft.links]);
+    if (parsedDraft.duplicateCount) setDupCount((n) => n + parsedDraft.duplicateCount);
+    setDraft("");
+    inputRef.current?.focus();
+  };
+
+  const removeItem = (url: string) => {
+    setItems((prev) => {
+      const next = prev.filter((x) => x.url !== url);
+      if (!next.length) setDupCount(0);
+      return next;
+    });
+    inputRef.current?.focus();
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData("text");
+    if (!pasted) return;
+    const combined = draft.trim() ? `${draft}\n${pasted}` : pasted;
+    const res = extractVideoLinks(combined, items);
+    // Birden fazla link yapıştırıldıysa ya da listede zaten link varsa otomatik haplara ekle.
+    if (res.links.length > 1 || (items.length > 0 && res.links.length > 0)) {
+      e.preventDefault();
+      setItems((prev) => [...prev, ...res.links]);
+      if (res.duplicateCount) setDupCount((n) => n + res.duplicateCount);
+      setDraft("");
+    }
+  };
 
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <form className="modal small-modal" role="dialog" aria-modal="true" aria-labelledby="new-project-title" onSubmit={(e) => {
-        e.preventDefault();
-        if (!canSubmit) return;
-        if (fromLink) onLink(url.trim());
-        else onBlank(title.trim(), stage, note.trim());
-      }}>
+      <form
+        className={"modal " + (fromLink && isMulti ? "multi-link-modal" : "small-modal")}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-project-title"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!canSubmit) return;
+          if (fromLink) {
+            onLinks(
+              effectiveLinks.map((x) => x.url),
+              isMulti ? multiTitle.trim() || undefined : undefined,
+            );
+          } else {
+            onBlank(title.trim(), stage, note.trim());
+          }
+        }}
+      >
         <div className="modal-head"><span className="modal-title" id="new-project-title">Yeni proje</span></div>
         <div className="modal-body">
           <div className="new-project-modes" role="group" aria-label="Başlangıç yöntemi">
@@ -44,10 +102,90 @@ export function NewProjectDialog({ stages, onBlank, onLink, onCancel }: {
             </label>
           </div>
           {fromLink ? (
-            <label className="new-project-field" key="url">
-              <span>YouTube video bağlantısı</span>
-              <input className="input" autoFocus spellCheck={false} placeholder="https://www.youtube.com/watch?v=…" value={url} onChange={(e) => setUrl(e.target.value)} />
-            </label>
+            <div className="new-project-field" key="url">
+              <span>YouTube video bağlantısı <span className="muted">(tek ya da birden fazla link)</span></span>
+              <div className="multi-link-input-row">
+                <input
+                  ref={inputRef}
+                  className="input"
+                  autoFocus
+                  spellCheck={false}
+                  placeholder={items.length ? "Başka bir YouTube linki daha ekle…" : "https://www.youtube.com/watch?v=… (çoklu yapıştırılabilir)"}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onPaste={handlePaste}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && e.shiftKey && parsedDraft.links.length > 0) {
+                      e.preventDefault();
+                      commitDraft();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={!parsedDraft.links.length}
+                  onClick={commitDraft}
+                  title="Linki listeye ekle ve yeni link yapıştır (Shift+Enter)"
+                >
+                  ＋ Ekle
+                </button>
+              </div>
+              {effectiveLinks.length > 0 && (
+                <div className="multi-link-summary">
+                  <span className="multi-link-count">
+                    {isMulti
+                      ? `${effectiveLinks.length} video algılandı · Tek akıcı script olarak birleştirilecek`
+                      : "1 video algılandı · Başka link ekleyerek çoklu script oluşturabilirsin"}
+                  </span>
+                  {totalDupCount > 0 && <span className="muted">{totalDupCount} tekrar atlandı</span>}
+                </div>
+              )}
+              {draft.trim() && !parsedDraft.links.length && parsedDraft.duplicateCount > 0 && (
+                <div className="multi-link-hint muted">Bu video zaten listede.</div>
+              )}
+              {draft.trim() && !parsedDraft.links.length && parsedDraft.invalidEntries.length > 0 && (
+                <div className="multi-link-hint err">Geçerli bir video bağlantısı girin (https://youtube.com/… veya youtu.be/…).</div>
+              )}
+              {items.length > 0 && (
+                <ul className="multi-link-list" aria-label="Seçilen videolar">
+                  {items.map((item, i) => (
+                    <li key={item.url} className="multi-link-pill">
+                      <span className="multi-link-tag">V{i + 1}</span>
+                      {item.videoId && (
+                        <img
+                          className="multi-link-thumb"
+                          src={`https://i.ytimg.com/vi/${item.videoId}/default.jpg`}
+                          alt=""
+                          draggable={false}
+                        />
+                      )}
+                      <span className="multi-link-url ellipsis" title={item.url}>{shortLinkLabel(item)}</span>
+                      <button
+                        type="button"
+                        className="multi-link-rm"
+                        onClick={() => removeItem(item.url)}
+                        title="Listeden çıkar"
+                        aria-label={`V${i + 1} bağlantısını çıkar`}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {isMulti && (
+                <label className="new-project-field multi-title-field">
+                  <span>Proje başlığı <span className="muted">(isteğe bağlı — boşsa AI önerir)</span></span>
+                  <input
+                    className="input"
+                    placeholder="Örn: Yapay Zekâ Çip Savaşı"
+                    value={multiTitle}
+                    onChange={(e) => setMultiTitle(e.target.value)}
+                  />
+                </label>
+              )}
+            </div>
           ) : (
             <>
               <label className="new-project-field" key="title">
@@ -69,7 +207,9 @@ export function NewProjectDialog({ stages, onBlank, onLink, onCancel }: {
         </div>
         <div className="modal-foot">
           <button type="button" className="btn" onClick={onCancel}>Vazgeç</button>
-          <button type="submit" className="btn primary" disabled={!canSubmit}>{fromLink ? "Başlat" : "Oluştur"}</button>
+          <button type="submit" className="btn primary" disabled={!canSubmit}>
+            {!fromLink ? "Oluştur" : isMulti ? `${effectiveLinks.length} videoyu birleştir` : "Başlat"}
+          </button>
         </div>
       </form>
     </div>

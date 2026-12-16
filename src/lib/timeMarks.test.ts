@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { audioRange, markTimeAt, parseSegments, paragraphsOf, segmentsToMarkdown, sentenceAtTime, splitParas } from "./segmentParser";
+import { audioRange, markAt, markTimeAt, parseSegments, paragraphsOf, segmentsToMarkdown, sentenceAtTime, splitParas, translatedSentenceAt } from "./segmentParser";
 import { buildChunkMessage } from "./prompts";
 
 describe("zaman işaretleri", () => {
@@ -65,5 +65,30 @@ describe("zaman işaretleri", () => {
     expect(sentenceAtTime(marks, lens, 1)).toBeNull();
     expect(markTimeAt(marks, 0, 20)).toBe(9);
     expect(markTimeAt(marks, 1, 0)).toBe(20);
+  });
+
+  it("çoklu video [V1 dk:sn] işaretlerini ayrıştırır, geri yazar ve kaynak kimliğine göre eşler", () => {
+    const map = { V1: "src-1", V2: "src-2", V3: "src-3" };
+    const raw =
+      "### [KONU: Karşılaştırma]\n[V1 01:20] İlk kanıt burada. [V2:00:45] Karşı örnek burada.\n\n[Video 3 - 02:10] Sonuç cümlesi.";
+    const segs = parseSegments(raw, map);
+    expect(segs[0].text).toBe("İlk kanıt burada. Karşı örnek burada.\n\nSonuç cümlesi.");
+    expect(segs[0].marks).toEqual([
+      { para: 0, start: 0, t: 80, sourceTag: "V1", sourceId: "src-1" },
+      { para: 0, start: 18, t: 45, sourceTag: "V2", sourceId: "src-2" },
+      { para: 1, start: 0, t: 130, sourceTag: "V3", sourceId: "src-3" },
+    ]);
+
+    const md = segmentsToMarkdown(segs);
+    expect(md).toContain("[V1 01:20] İlk kanıt burada.");
+    expect(md).toContain("[V2 00:45] Karşı örnek burada.");
+    expect(md).toContain("[V3 02:10] Sonuç cümlesi.");
+    expect(parseSegments(md, map)[0].marks).toEqual(segs[0].marks);
+
+    expect(markAt(segs[0].marks, 0, 20)).toMatchObject({ t: 45, sourceTag: "V2", sourceId: "src-2" });
+    // V2 50. saniyedeyken V1'in 80. sn işareti değil V2'nin 45. sn cümlesi vurgulanmalı.
+    expect(translatedSentenceAt(segs, 50, "src-2")).toBe("Karşı örnek burada.");
+    expect(translatedSentenceAt(segs, 85, "src-1")).toBe("İlk kanıt burada.");
+    expect(translatedSentenceAt(segs, 50, "src-1")).toBe("");
   });
 });

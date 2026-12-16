@@ -1,16 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { upsertMeta } from "./projectList";
+import { metaOf, upsertMeta } from "./projectList";
 import {
   activeSource,
   addSource,
   applyProcessed,
   HISTORY_MAX,
+  isMixedSource,
+  makeMixedSource,
   makeSource,
   migrateProject,
   patchSource,
+  rawSourcesOf,
   removeSource,
+  resolveMarkSourceId,
   restoreHistory,
   pastedParagraphs,
+  sourceTagMap,
+  syncTopUrl,
   titleFromText,
   withPastedText,
 } from "./sources";
@@ -194,5 +200,44 @@ describe("yapıştırılan metin", () => {
   });
   it("başlık yoksa ilk satırdan üretilir", () => {
     expect(titleFromText("\n  İlk   satır\nikinci")).toBe("İlk satır");
+  });
+});
+
+describe("çoklu video birleştirme kaynakları", () => {
+  it("syncTopUrl birleşik sekme baştayken bile ilk gerçek video URL'sini korur", () => {
+    const v1 = makeSource("https://youtu.be/aaaaaaaaaaa", "Video 1", 1, "s1");
+    const v2 = makeSource("https://youtu.be/bbbbbbbbbbb", "Video 2", 2, "s2");
+    const mix = makeMixedSource(
+      [
+        { sourceId: "s1", tag: "V1" },
+        { sourceId: "s2", tag: "V2" },
+      ],
+      "Birleşik Script",
+      3,
+      "mix",
+    );
+    const clarified = { ...makeSource("", "Anlaşılır · Birleşik Script", 4, "cl"), clarifiedFrom: "mix", mixedFrom: mix.mixedFrom };
+    const p: Project = syncTopUrl({
+      id: "p1",
+      title: "Çoklu",
+      url: "",
+      createdAt: 1,
+      updatedAt: 4,
+      sources: [mix, v1, v2, clarified],
+      activeSourceId: "mix",
+      editorDoc: null,
+      imageMeta: {},
+    });
+    expect(p.url).toBe("https://youtu.be/aaaaaaaaaaa");
+    expect(isMixedSource(mix)).toBe(true);
+    expect(isMixedSource(v1)).toBe(false);
+    expect(rawSourcesOf(p).map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(sourceTagMap(mix.mixedFrom)).toEqual({ V1: "s1", V2: "s2" });
+    expect(resolveMarkSourceId(mix, { sourceTag: "V2" })).toBe("s2");
+    expect(resolveMarkSourceId(mix, { sourceId: "s1", sourceTag: "V1" })).toBe("s1");
+    expect(metaOf(p, 10).sources).toEqual([
+      { url: "https://youtu.be/aaaaaaaaaaa", title: "Video 1" },
+      { url: "https://youtu.be/bbbbbbbbbbb", title: "Video 2" },
+    ]);
   });
 });

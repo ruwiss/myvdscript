@@ -17,7 +17,9 @@ export function metaOf(p: Project, updatedAt: number): ProjectMeta {
     note: p.note ?? "",
     pinned: !!p.pinned,
     archived: !!p.archived,
-    sources: p.sources.filter((s) => s.url.trim()).map((s) => ({ url: s.url, title: s.title })),
+    sources: p.sources
+      .filter((s) => s.url.trim() && !s.clarifiedFrom && !s.mixedFrom?.length)
+      .map((s) => ({ url: s.url, title: s.title })),
   };
 }
 

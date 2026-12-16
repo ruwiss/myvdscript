@@ -19,14 +19,14 @@ import { exportDoc, type CopyMode } from "./lib/copyExport";
 import { fontCss } from "./lib/fonts";
 import { migrateStages } from "./lib/settingsDefaults";
 import { DEFAULT_INSIGHT_PROMPT, DEFAULT_SYSTEM_PROMPT, isLegacyInsightPrompt, isLegacySystemPrompt } from "./lib/prompts";
-import { activeSource, patchSource, removeSource, sourceLabel, subtitleLang } from "./lib/sources";
+import { activeSource, isMixedSource, makeMixedSource, makeSource, patchSource, removeSource, resolveMarkSourceId, sourceLabel, subtitleLang } from "./lib/sources";
 import { exportTimed } from "./lib/timed";
 import { refreshWhisper, subscribeWhisper, sttReady, whisperStatus } from "./lib/stt";
 import { keysClaimed } from "./lib/keyScope";
 import { extractSeedQuery, isFindShortcut, resolveTargetPane, type PaneId, type PaneSearchRequest } from "./lib/paneSearch";
 import { disfluentWords } from "./lib/disfluency";
 import type { ChatMessage, ImageMeta, Insight, Settings, TimedDoc, VoiceTake } from "./lib/types";
-import { videoIdOf } from "./lib/youtube";
+import { playVideoAt, videoIdOf } from "./lib/youtube";
 import { DEFAULT_SETTINGS } from "./lib/settingsDefaults";
 import { aiSummary, modelChoices, normalizeCli } from "./lib/ai";
 
@@ -47,7 +47,7 @@ type Dialog =
   | { kind: "newProject" }
   | { kind: "rename"; id: string }
   | { kind: "delete"; id: string }
-  | { kind: "duplicate"; url: string; existingId: string; existingTitle: string }
+  | { kind: "duplicate"; urls: string[]; customTitle?: string; existingId: string; existingTitle: string; matchCount: number }
   | { kind: "clear" }
   | { kind: "removeSource"; id: string }
   | null;
@@ -88,6 +88,8 @@ export default function App() {
   const lastPaneRef = useRef<PaneId>("right");
   const [leftSearchReq, setLeftSearchReq] = useState<PaneSearchRequest | null>(null);
   const [rightSearchReq, setRightSearchReq] = useState<PaneSearchRequest | null>(null);
+  /** Çoklu video birleşik sekmesindeyken orta panelde seçili olan kaynak videonun kimliği. */
+  const [mixVideoId, setMixVideoId] = useState<string | null>(null);
 
   const settingsSaver = useMemo(() => createAutosaver<Settings>((s) => api.saveSettings(s), () => {}, 500), []);
 
@@ -219,19 +221,39 @@ export default function App() {
     }
   };
 
-  const startFromLink = async (url: string) => {
+  const startFromLinks = async (rawUrls: string[], customTitle?: string) => {
+    const urls = rawUrls.map((u) => u.trim()).filter(Boolean);
+    if (!urls.length) return;
     setDialog(null);
     setCreatingProject(true);
     try {
-      // Başka bir işlem sürüyorsa yeni proje açılmadan oluşturulur ve sıraya alınır (çalışan iş kesilmez).
-      if (pipe.proc.running || pipe.queue.length) {
-        const p = await createProject("Yükleniyor…", url, newProjectExtra(), false);
+      const busy = pipe.proc.running || pipe.queue.length > 0;
+      if (urls.length === 1) {
+        const url = urls[0];
+        if (busy) {
+          const p = await createProject("Yükleniyor…", url, newProjectExtra(), false);
+          pipe.fetchForSource(p.sources[0].id, url, undefined, p.id);
+          return;
+        }
+        const p = await createProject("Yükleniyor…", url, newProjectExtra());
+        setView("project");
         pipe.fetchForSource(p.sources[0].id, url, undefined, p.id);
         return;
       }
-      const p = await createProject("Yükleniyor…", url, newProjectExtra());
-      setView("project");
-      pipe.fetchForSource(p.sources[0].id, url, undefined, p.id);
+
+      const initialTitle = customTitle?.trim() || "Yükleniyor…";
+      const p = await createProject(initialTitle, urls[0], newProjectExtra(), !busy);
+      const videoSources = urls.map((u, i) => (i === 0 ? { ...p.sources[0], url: u } : makeSource(u, "")));
+      const refs = videoSources.map((s, i) => ({ sourceId: s.id, tag: `V${i + 1}` }));
+      const mix = makeMixedSource(refs, "Birleşik Script");
+      await updateProject(p.id, (cur) => ({ ...cur, sources: [mix, ...videoSources], activeSourceId: mix.id }));
+      if (!busy) setView("project");
+      pipe.fetchMultiForProject(
+        p.id,
+        mix.id,
+        videoSources.map((s) => ({ sourceId: s.id, url: s.url })),
+        customTitle,
+      );
     } catch (e) {
       toast(`${e}`, "error");
     } finally {
@@ -239,12 +261,24 @@ export default function App() {
     }
   };
 
-  /** Aynı video başka projede varsa önce uyarır. */
-  const newFromLink = (url: string) => {
-    const vid = videoIdOf(url.trim());
-    const dup = vid ? projects.find((m) => m.sources.some((s) => videoIdOf(s.url) === vid)) : undefined;
-    if (dup) setDialog({ kind: "duplicate", url: url.trim(), existingId: dup.id, existingTitle: dup.title });
-    else void startFromLink(url.trim());
+  /** Aynı video(lar) başka projede varsa önce uyarır. */
+  const newFromLinks = (rawUrls: string[], customTitle?: string) => {
+    const urls = rawUrls.map((u) => u.trim()).filter(Boolean);
+    if (!urls.length) return;
+    const vids = urls.map((u) => videoIdOf(u)).filter((v): v is string => !!v);
+    let dup: { id: string; title: string; count: number } | null = null;
+    if (vids.length) {
+      for (const m of projects) {
+        const mIds = new Set(m.sources.map((s) => videoIdOf(s.url)).filter((v): v is string => !!v));
+        const count = vids.filter((v) => mIds.has(v)).length;
+        if (count > 0 && (!dup || count > dup.count)) dup = { id: m.id, title: m.title, count };
+      }
+    }
+    if (dup) {
+      setDialog({ kind: "duplicate", urls, customTitle, existingId: dup.id, existingTitle: dup.title, matchCount: dup.count });
+    } else {
+      void startFromLinks(urls, customTitle);
+    }
   };
 
   const openFromHome = (id: string) => {
@@ -393,12 +427,66 @@ export default function App() {
 
   // ---- Etkin kaynak ve bölme çubuğu ----
   const source = project ? activeSource(project) : null;
+  useEffect(() => {
+    setMixVideoId(null);
+  }, [project?.id]);
+
+  // Çoklu video sekmesinde orta panel seçili kaynak videoyu (yoksa ilk oynatılabilir kaynağı) gösterir.
+  const videoSource = useMemo(() => {
+    if (!project || !source) return null;
+    if (!isMixedSource(source)) return source;
+    const byId = (id: string | null) => {
+      if (!id) return null;
+      const found = project.sources.find((s) => s.id === id);
+      return found && videoIdOf(found.url) ? found : null;
+    };
+    const picked = byId(mixVideoId);
+    if (picked) return picked;
+    for (const ref of source.mixedFrom ?? []) {
+      const s = byId(ref.sourceId);
+      if (s) return s;
+    }
+    return project.sources.find((s) => !isMixedSource(s) && !!videoIdOf(s.url)) ?? null;
+  }, [project, source, mixVideoId]);
+
+  const videoSegments = useMemo(() => {
+    if (!source || !videoSource) return [];
+    if (!isMixedSource(source)) return source.segments;
+    if (videoSource.segments.length) return videoSource.segments;
+    // Bireysel sekme ayrıca işlenmediyse birleşik scriptteki bu videoya ait cümle işaretlerini geçir.
+    return source.segments.map((seg) => ({
+      ...seg,
+      marks: seg.marks?.filter((m) => resolveMarkSourceId(source, m) === videoSource.id),
+    }));
+  }, [source, videoSource]);
+
   const videoMarks = useMemo(
-    () => [...new Set((source?.segments ?? []).flatMap((s) => (s.marks ?? []).map((m) => m.t)))].sort((a, b) => a - b),
-    [source?.segments],
+    () => [...new Set(videoSegments.flatMap((s) => (s.marks ?? []).map((m) => m.t)))].sort((a, b) => a - b),
+    [videoSegments],
   );
-  const hasVideoPane = !!source && !!videoIdOf(source.url);
+  const hasVideoPane = !!videoSource && !!videoIdOf(videoSource.url);
   const { splitRef, L, M, startDrag } = useSplitLayout(settings, patchSettings, hasVideoPane);
+
+  const onPlayMark = useCallback(
+    (targetSourceId: string, from: number, to?: number) => {
+      const p = projectRef.current;
+      if (!p) return;
+      const target = p.sources.find((s) => s.id === targetSourceId);
+      const vid = target ? videoIdOf(target.url) : null;
+      if (!target || !vid) {
+        toast("Bu cümleye bağlı oynatılabilir video bulunamadı", "error");
+        return;
+      }
+      const cur = activeSource(p);
+      if (isMixedSource(cur)) setMixVideoId(target.id);
+      try {
+        playVideoAt(vid, from, to);
+      } catch (err: any) {
+        toast(`Video oynatılamadı: ${err?.message ?? err}`, "error");
+      }
+    },
+    [projectRef, toast],
+  );
 
   const onInsights = useCallback(
     (sourceId: string, insights: Insight[]) => mutate((p) => patchSource(p, sourceId, (s) => ({ ...s, insights }))),
@@ -505,9 +593,13 @@ export default function App() {
               onEditText={pipe.editText}
               onCancel={pipe.cancel}
               onResume={pipe.resume}
-              onFetchUrl={pipe.fetchActive}
+              onFetchUrls={pipe.fetchUrlsActive}
               onSelectSource={onSelectSource}
-              onAddSource={pipe.addSourceFromUrl}
+              onAddUrls={pipe.addSourcesFromUrls}
+              onSynthesize={() => void pipe.synthesizeProject()}
+              activeVideoSourceId={videoSource?.id ?? null}
+              onSelectMixVideo={setMixVideoId}
+              onPlayMark={onPlayMark}
               onFetchText={pipe.textActive}
               onAddTextSource={pipe.addSourceFromText}
               onRemoveSource={(id) => setDialog({ kind: "removeSource", id })}
@@ -518,19 +610,19 @@ export default function App() {
             />
           </div>
           <div className="divider" onPointerDown={startDrag("left")} />
-          {hasVideoPane && (
+          {hasVideoPane && videoSource && (
             <>
               <div className="split-mid" style={{ width: `${M * 100}%` }}>
                 <VideoPanel
-                  key={videoIdOf(source.url) ?? source.id}
-                  url={source.url}
-                  title={source.title.trim() || project.title}
+                  key={videoIdOf(videoSource.url) ?? videoSource.id}
+                  url={videoSource.url}
+                  title={videoSource.title.trim() || project.title}
                   marks={videoMarks}
-                  transcriptRaw={source.transcriptRaw}
-                  origLang={subtitleLang(source)}
-                  segments={source.segments}
-                  chaptersTr={source.chaptersTr}
-                  onChaptersTr={(v) => mutate((p) => patchSource(p, source.id, (x) => ({ ...x, chaptersTr: v })))}
+                  transcriptRaw={videoSource.transcriptRaw}
+                  origLang={subtitleLang(videoSource)}
+                  segments={videoSegments}
+                  chaptersTr={videoSource.chaptersTr}
+                  onChaptersTr={(v) => mutate((p) => patchSource(p, videoSource.id, (x) => ({ ...x, chaptersTr: v })))}
                   settings={settings}
                   onToast={toast}
                 />
@@ -626,7 +718,7 @@ export default function App() {
         />
       )}
       {dialog?.kind === "newProject" && (
-        <NewProjectDialog stages={settings.stages} onBlank={newBlank} onLink={newFromLink} onCancel={() => setDialog(null)} />
+        <NewProjectDialog stages={settings.stages} onBlank={newBlank} onLinks={newFromLinks} onCancel={() => setDialog(null)} />
       )}
       {dialog?.kind === "rename" && dialogMeta && (
         <TextDialog title="Projeyi yeniden adlandır" initial={dialogMeta.title} confirmLabel="Kaydet" onSubmit={renameProject} onCancel={() => setDialog(null)} />
@@ -634,14 +726,22 @@ export default function App() {
       {dialog?.kind === "duplicate" && (
         <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && setDialog(null)}>
           <div className="modal small-modal">
-            <div className="modal-head"><span className="modal-title">Bu video zaten bir projede</span></div>
+            <div className="modal-head">
+              <span className="modal-title">
+                {dialog.urls.length > 1 ? "Bazı videolar zaten bir projede" : "Bu video zaten bir projede"}
+              </span>
+            </div>
             <div className="modal-body">
-              <p>Bu video “{dialog.existingTitle}” projesinde var. Yine de yeni bir proje oluşturulsun mu?</p>
+              <p>
+                {dialog.urls.length > 1
+                  ? `Seçilen videolardan ${dialog.matchCount} tanesi “${dialog.existingTitle}” projesinde var. Yine de yeni bir çoklu video projesi oluşturulsun mu?`
+                  : `Bu video “${dialog.existingTitle}” projesinde var. Yine de yeni bir proje oluşturulsun mu?`}
+              </p>
             </div>
             <div className="modal-foot">
               <button className="btn" onClick={() => setDialog(null)}>Vazgeç</button>
               <button className="btn" onClick={() => (setDialog(null), openFromHome(dialog.existingId))}>O projeyi aç</button>
-              <button className="btn primary" onClick={() => void startFromLink(dialog.url)} autoFocus>Yine de oluştur</button>
+              <button className="btn primary" onClick={() => void startFromLinks(dialog.urls, dialog.customTitle)} autoFocus>Yine de oluştur</button>
             </div>
           </div>
         </div>

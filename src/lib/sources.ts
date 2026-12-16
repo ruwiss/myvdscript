@@ -22,6 +22,47 @@ export function makeSource(url = "", title = "", now = Date.now(), id: string = 
   return { id, url, title, transcriptRaw: "", segments: [], insights: [], createdAt: now };
 }
 
+/** Çoklu video birleştirme sekmesi mi? */
+export function isMixedSource(s: Pick<Source, "mixedFrom"> | null | undefined): boolean {
+  return !!s?.mixedFrom?.length;
+}
+
+/** Çoklu birleştirme için kullanılabilecek asıl kaynaklar ("Anlaşılır" ve "Birleşik" sekmeleri hariç). */
+export function rawSourcesOf(p: Pick<Project, "sources">): Source[] {
+  return p.sources.filter((s) => !s.clarifiedFrom && !s.mixedFrom?.length);
+}
+
+/** Çoklu kaynak etiket eşlemesi: { V1: sourceId1, V2: sourceId2, ... }. */
+export function sourceTagMap(mixedFrom?: { sourceId: string; tag: string }[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const item of mixedFrom ?? []) map[item.tag.toUpperCase()] = item.sourceId;
+  return map;
+}
+
+/** Çoklu video sentez sekmesi oluşturur. */
+export function makeMixedSource(
+  refs: { sourceId: string; tag: string }[],
+  title = "Birleşik Script",
+  now = Date.now(),
+  id: string = newId(),
+): Source {
+  return { ...makeSource("", title, now, id), mixedFrom: refs };
+}
+
+/** Bir cümle işaretinin hangi kaynak videoya ait olduğunu bulur. */
+export function resolveMarkSourceId(
+  source: Pick<Source, "id" | "mixedFrom">,
+  mark: Pick<import("./types").SentenceMark, "sourceId" | "sourceTag"> | null | undefined,
+): string | null {
+  if (!mark) return isMixedSource(source) ? null : source.id;
+  if (mark.sourceId) return mark.sourceId;
+  if (mark.sourceTag && source.mixedFrom?.length) {
+    const found = source.mixedFrom.find((m) => m.tag.toUpperCase() === mark.sourceTag!.toUpperCase());
+    if (found) return found.sourceId;
+  }
+  return isMixedSource(source) ? (source.mixedFrom?.[0]?.sourceId ?? null) : source.id;
+}
+
 /** Diskten okunan (eski ya da yeni biçimli) projeyi kaynaklı şemaya getirir. */
 export function migrateProject(raw: any): Project {
   const { transcriptRaw, segments, insights, sources, ...rest } = raw ?? {};
@@ -56,9 +97,9 @@ export function activeSource(p: Project): Source {
   return p.sources.find((s) => s.id === p.activeSourceId) ?? p.sources[0];
 }
 
-/** Diskteki üst düzey `url` her zaman ilk kaynağın bağlantısıdır (proje listesi bunu okur). */
+/** Diskteki üst düzey `url` her zaman ilk gerçek video kaynağının bağlantısıdır (proje listesi bunu okur). */
 export function syncTopUrl(p: Project): Project {
-  const url = p.sources[0]?.url ?? "";
+  const url = p.sources.find((s) => !s.mixedFrom?.length && !s.clarifiedFrom && s.url.trim())?.url ?? p.sources[0]?.url ?? "";
   return p.url === url ? p : { ...p, url };
 }
 

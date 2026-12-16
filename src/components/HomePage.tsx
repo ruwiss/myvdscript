@@ -417,7 +417,7 @@ export function HomePage({ projects, settings, runningId, queuedIds, videoStats,
       <main className="home">
         <div className="home-empty">
           <h1>Script Atölyesi</h1>
-          <p className="muted">Bir video linkinden başla ya da boş bir şablonla yaz.</p>
+          <p className="muted">Bir ya da birden fazla video linkinden başla ya da boş bir şablonla yaz.</p>
           <div className="row center">
             <button className="btn primary home-new" disabled={creatingProject} onClick={onNewProject}><Icon d={I.plus} size={15} /> Yeni proje</button>
           </div>

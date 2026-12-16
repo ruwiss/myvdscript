@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { PipelineError, processTranscript, RETRY_DELAYS, type PipelineDeps } from "./pipeline";
-import { CLARIFY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT } from "./prompts";
+import {
+  MultiPipelineError,
+  PipelineError,
+  processMultiVideo,
+  processTranscript,
+  RETRY_DELAYS,
+  type MultiProgress,
+  type MultiVideoInput,
+  type PipelineDeps,
+} from "./pipeline";
+import { CLARIFY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, MULTI_OUTLINE_SYSTEM_PROMPT, MULTI_SYNTHESIS_SYSTEM_PROMPT } from "./prompts";
 import { chunkByHeadings, chunkText } from "./segmentParser";
 import type { Settings } from "./types";
 
@@ -118,5 +127,158 @@ describe("işleme hattı: daha anlaşılır hale getirme", () => {
     expect(users[0]).toContain("1/2");
     expect(segs.map((s) => s.title)).toEqual(["A", "B"]);
     expect(segs[1].marks?.[0].t).toBe(5);
+  });
+
+  it("çoklu video anlaşılırlık işlemesinde sourceMap ile kaynak kimliklerini korur", async () => {
+    const users: string[] = [];
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { user: string }) => {
+        users.push(o.user);
+        return ok("### [KONU: Sentez]\n\n[V1 00:04] Sadeleştirildi. [V2 00:12] İkinci kaynak.");
+      }) as PipelineDeps["chat"],
+    };
+    const segs = await processTranscript("### [KONU: Sentez]\n\n[V1 00:04] Ham. [V2 00:12] İki.", { ...settings, chunkChars: 500 }, noop, noop, {
+      deps,
+      kind: "clarify",
+      multi: true,
+      sourceMap: { V1: "id-1", V2: "id-2" },
+    }).promise;
+    expect(users[0]).toContain("[V1 dk:sn]");
+    expect(segs[0].marks).toEqual([
+      { para: 0, start: 0, t: 4, sourceTag: "V1", sourceId: "id-1" },
+      { para: 0, start: 16, t: 12, sourceTag: "V2", sourceId: "id-2" },
+    ]);
+  });
+});
+
+describe("işleme hattı: çoklu video sentezi", () => {
+  const inputs: MultiVideoInput[] = [
+    { sourceId: "s1", tag: "V1", title: "Birinci Video", transcript: "[00:05] Birinci bilgi.\n[00:20] İkinci ayrıntı." },
+    { sourceId: "s2", tag: "V2", title: "İkinci Video", transcript: "[00:10] Karşı örnek.\n[00:35] Büyük sonuç." },
+  ];
+
+  const plan = `BAŞLIK: İki Videonun Büyük Sentezi
+KANCA: Şaşırtıcı bir çelişkiyle açılış.
+BÖLÜMLER:
+1. Çarpıcı Açılış | Kaynaklar: V1, V2 | Odak: Kanca ve zıtlık
+2. Derin Bakış | Kaynaklar: V1, V2 | Odak: Kanıtların harmanı`;
+
+  const draft = `### [KONU: Çarpıcı Açılış]
+
+[V1 00:05] Birinci bilgi merakı açıyor. [V2 00:10] Tam burada karşı örnek geliyor.
+
+### [KONU: Derin Bakış]
+
+[V2 00:35] Büyük sonuç her şeyi bağlıyor.`;
+
+  it("önce plan çıkarır, sonra tek akıcı script yazar ve [V1/V2] işaretlerini kaynak kimliklerine bağlar", async () => {
+    const systems: string[] = [];
+    const phases: MultiProgress["phase"][] = [];
+    let call = 0;
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { system: string }) => {
+        systems.push(o.system);
+        return ok(call++ === 0 ? plan : draft);
+      }) as PipelineDeps["chat"],
+    };
+
+    const res = await processMultiVideo(inputs, settings, noop, (p) => phases.push(p.phase), { deps }).promise;
+    expect(systems[0]).toBe(MULTI_OUTLINE_SYSTEM_PROMPT);
+    expect(systems[1]).toBe(MULTI_SYNTHESIS_SYSTEM_PROMPT);
+    expect(phases).toEqual(["plan", "ai", "ai"]);
+    expect(res.suggestedTitle).toBe("İki Videonun Büyük Sentezi");
+    expect(res.segments.map((s) => s.title)).toEqual(["Çarpıcı Açılış", "Derin Bakış"]);
+    expect(res.segments[0].marks).toEqual([
+      { para: 0, start: 0, t: 5, sourceTag: "V1", sourceId: "s1" },
+      { para: 0, start: 29, t: 10, sourceTag: "V2", sourceId: "s2" },
+    ]);
+    expect(res.segments[1].marks).toEqual([{ para: 0, start: 0, t: 35, sourceTag: "V2", sourceId: "s2" }]);
+  });
+
+  it("çok uzun çoklu kaynakları tematik perdeler halinde yazar ve aşama 2 hatasında planı tekrarlamadan devam eder", async () => {
+    const bigPlan = `BAŞLIK: Uzun Sentez
+KANCA: Kanca.
+BÖLÜMLER:
+1. Kanca | Kaynaklar: V1, V2 | Odak: Giriş
+2. Zıtlık | Kaynaklar: V2 | Odak: Çatışma
+3. Kanıt | Kaynaklar: V1 | Odak: Veriler
+4. Final | Kaynaklar: V1, V2 | Odak: Ödül`;
+
+    const firstCalls: string[] = [];
+    let n = 0;
+    const firstDeps: Partial<PipelineDeps> = {
+      chat: ((o: { user: string }) => {
+        firstCalls.push(o.user);
+        if (n === 0) { n++; return ok(bigPlan); }
+        if (n === 1) { n++; return ok("### [KONU: Kanca]\n[V1 00:05] İlk perde.\n\n### [KONU: Zıtlık]\n[V2 00:10] Çatışma."); }
+        n++;
+        return fail("geçici kesinti");
+      }) as PipelineDeps["chat"],
+      sleep: async () => {},
+    };
+
+    const err = (await processMultiVideo(inputs, settings, noop, noop, {
+      deps: firstDeps,
+      directMaxChars: 30, // 2 tematik perdeye zorla
+    }).promise.catch((e) => e)) as MultiPipelineError;
+
+    expect(err).toBeInstanceOf(MultiPipelineError);
+    expect(err.resume.outline).toContain("Uzun Sentez");
+    expect(err.resume.nextAct).toBe(1);
+    expect(err.partial.map((s) => s.title)).toEqual(["Kanca", "Zıtlık"]);
+    expect(firstCalls).toHaveLength(1 + 1 + 3); // plan + perde 1 + perde 2 (1 + 2 retry)
+
+    // Devam et: plan aşaması atlanır, yalnız 2. perde çalışır ve önceki kısmın sonu verilir.
+    const resumeCalls: string[] = [];
+    const secondDeps: Partial<PipelineDeps> = {
+      chat: ((o: { user: string }) => {
+        resumeCalls.push(o.user);
+        return ok("### [KONU: Kanıt]\n[V1 00:20] Veri.\n\n### [KONU: Final]\n[V2 00:35] Kapanış.");
+      }) as PipelineDeps["chat"],
+    };
+    const resumed = await processMultiVideo(inputs, settings, noop, noop, {
+      resume: err.resume,
+      deps: secondDeps,
+      directMaxChars: 30,
+    }).promise;
+    expect(resumeCalls).toHaveLength(1);
+    expect(resumeCalls[0]).toContain("ÖNCEKİ KISMIN SONU");
+    expect(resumeCalls[0]).toContain("2/2");
+    expect(resumed.segments.map((s) => s.title)).toEqual(["Kanca", "Zıtlık", "Kanıt", "Final"]);
+  });
+
+  it("kişisel yazım stili etkinse çoklu sentez üslup kuralını uygular", async () => {
+    const systems: string[] = [];
+    let c = 0;
+    const styled: Settings = {
+      ...settings,
+      styleEnabled: true,
+      styleReferences: [{ id: "r1", name: "ornek.txt", content: "Selam millet, bugün ilginç bir şey konuşacağız.", enabled: true }],
+    };
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { system: string }) => {
+        systems.push(o.system);
+        return ok(c++ === 0 ? plan : draft);
+      }) as PipelineDeps["chat"],
+    };
+    await processMultiVideo(inputs, styled, noop, noop, { deps }).promise;
+    expect(systems[1]).toContain("ÇOKLU VİDEO SENTEZİNDE ÜSLUP");
+    expect(systems[1]).not.toContain("AYNI ANLATIM VE UZUNLUK");
+  });
+
+  it("çoklu video sentezi iptal edildiğinde MultiPipelineError(cancelled=true) fırlatır", async () => {
+    let woken = false;
+    const deps: Partial<PipelineDeps> = {
+      chat: (() => fail("ağ")) as PipelineDeps["chat"],
+      sleep: () => new Promise<void>(() => void (woken = true)),
+    };
+    const run = processMultiVideo(inputs, settings, noop, noop, { deps });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(woken).toBe(true);
+    run.cancel();
+    const err = (await run.promise.catch((e) => e)) as MultiPipelineError;
+    expect(err).toBeInstanceOf(MultiPipelineError);
+    expect(err.cancelled).toBe(true);
+    expect(err.resume.outline).toBe("");
   });
 });

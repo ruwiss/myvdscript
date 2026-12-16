@@ -15,6 +15,79 @@ export function videoIdOf(url: string): string | null {
   return null;
 }
 
+export interface ParsedVideoLink {
+  url: string;
+  videoId: string | null;
+}
+
+export interface ExtractVideoLinksResult {
+  links: ParsedVideoLink[];
+  duplicateCount: number;
+  invalidEntries: string[];
+}
+
+const BARE_YT = /^(?:(?:www|m)\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/\S+$/i;
+const URL_TOKEN = /(?:https?:\/\/[^\s,;"'<>()\[\]{}]+|(?:(?:www|m)\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/[^\s,;"'<>()\[\]{}]+)/gi;
+
+/** Başı/sonu temizler, şemasız YouTube bağlantısına `https://` ekler. */
+export function normalizeVideoUrl(raw: string): string {
+  const cleaned = raw.trim().replace(/^[<("'\[]+/, "").replace(/[.,;:!?)\]>'"]+$/, "");
+  if (!cleaned) return "";
+  if (BARE_YT.test(cleaned)) return `https://${cleaned}`;
+  return cleaned;
+}
+
+/**
+ * Tek ya da çok satırlı/boşluklu/virgüllü metinden video bağlantılarını çıkarır ve
+ * aynı video kimliğine (veya aynı URL'ye) sahip tekrarları tekilleştirir.
+ */
+export function extractVideoLinks(input: string, existing: ParsedVideoLink[] = []): ExtractVideoLinksResult {
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  for (const item of existing) {
+    if (item.videoId) seenIds.add(item.videoId);
+    seenUrls.add(item.url);
+  }
+
+  const links: ParsedVideoLink[] = [];
+  let duplicateCount = 0;
+  const invalidEntries: string[] = [];
+
+  const matches = input.match(URL_TOKEN);
+  if (matches && matches.length > 0) {
+    for (const raw of matches) {
+      const url = normalizeVideoUrl(raw);
+      if (!url) continue;
+      let valid = false;
+      try {
+        const parsed = new URL(url);
+        valid = parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        invalidEntries.push(raw);
+        continue;
+      }
+      const videoId = videoIdOf(url);
+      if (videoId ? seenIds.has(videoId) : seenUrls.has(url)) {
+        duplicateCount++;
+        continue;
+      }
+      if (videoId) seenIds.add(videoId);
+      seenUrls.add(url);
+      links.push({ url, videoId });
+    }
+    return { links, duplicateCount, invalidEntries };
+  }
+
+  // Metinde hiç URL kalıbı bulunamadıysa satır bazında geçersiz girdileri bildir.
+  for (const part of input.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean)) {
+    invalidEntries.push(part);
+  }
+  return { links, duplicateCount, invalidEntries };
+}
+
 /** Gömülü oynatıcının anlık durumu; bileşenler useSyncExternalStore ile dinler. */
 export interface VideoState {
   videoId: string | null;
@@ -41,6 +114,8 @@ let st: VideoState = IDLE;
 const listeners = new Set<() => void>();
 let frame: HTMLIFrameElement | null = null;
 let pending: { from: number; to?: number } | null = null;
+/** Başka bir videoya geçerken oynatıcı bağlanır bağlanmaz çalınacak konum. */
+let queuedPlay: { videoId: string; from: number; to?: number } | null = null;
 // Cümle sonunda kendimiz duraklatırız (YouTube'un endSeconds'ı "bitti" ekranını açıyor).
 let stopAt: number | null = null;
 let listening = false;
@@ -113,7 +188,12 @@ function disableCaptions() {
 /** Panelin iframe'ini oynatıcı olarak kaydeder; dönen işlev kaydı kaldırır. */
 export function attachFrame(f: HTMLIFrameElement, videoId: string): () => void {
   frame = f;
-  pending = null;
+  if (queuedPlay && queuedPlay.videoId === videoId) {
+    pending = { from: queuedPlay.from, to: queuedPlay.to };
+    queuedPlay = null;
+  } else {
+    pending = null;
+  }
   stopAt = null;
   started = false;
   set({ ...IDLE, videoId, volume: savedVol(), muted: localStorage.getItem(MUTE_KEY) === "1" });
@@ -139,6 +219,18 @@ export function playAt(from: number, to?: number | null) {
   if (!frame || !st.videoId) throw new Error("Video paneli yok");
   if (st.ready) load(from, to ?? undefined);
   else pending = { from, to: to ?? undefined };
+}
+
+/**
+ * Belirli bir video kimliğini verilen saniyeden oynatır.
+ * Video zaten yüklüyse anında çalar; oynatıcı başka videodaysa yeni iframe bağlandığında başlamak üzere kuyruğa alır.
+ */
+export function playVideoAt(videoId: string, from: number, to?: number | null) {
+  if (frame && st.videoId === videoId) {
+    playAt(from, to);
+    return;
+  }
+  queuedPlay = { videoId, from, to: to ?? undefined };
 }
 
 /** Duraklatılan videoyu kaldığı yerden sürdürür (yeniden yüklemeden); hiç başlamadıysa yükler. */

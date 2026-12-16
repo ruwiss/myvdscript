@@ -3,6 +3,10 @@ export interface SentenceMark {
   para: number;
   start: number;
   t: number;
+  /** Çoklu video sentezinde cümlenin geldiği kaynak kimliği (tek videoda tanımsız). */
+  sourceId?: string;
+  /** Çoklu video sentezinde kaynak kodu (ör. "V1", "V2"). */
+  sourceTag?: string;
 }
 
 export interface Segment {
@@ -96,6 +100,10 @@ export interface Source {
   chaptersTr?: { src: string[]; tr: string[] };
   /** "Daha anlaşılır" kopyası ise kaynağının kimliği (aynı videoyu taşır; ana sayfada ayrı video sayılmaz). */
   clarifiedFrom?: string;
+  /** Çoklu video birleştirme sekmesi ise kaynak videoların kimlik ve etiketleri (V1, V2…). */
+  mixedFrom?: { sourceId: string; tag: string }[];
+  /** Çoklu altyazı çekiminde bu kaynak başarısız olduysa son hata mesajı. */
+  fetchError?: string;
 }
 
 /** Ses kaydının kelimesi: zamanlar kaydın başına göre (sn). */
@@ -162,8 +170,8 @@ export interface StageDef {
 /** Arka plan işleminin (altyazı çekme / AI) anlık durumu; tek seferde tek işlem çalışır. */
 export interface ProcState {
   running: boolean;
-  phase: "transcript" | "subs" | "ai" | null;
-  progress: { done: number; total: number } | null;
+  phase: "transcript" | "subs" | "plan" | "ai" | null;
+  progress: { done: number; total: number; label?: string } | null;
   error: string | null;
   live: Segment[] | null;
   /** İşlemin ait olduğu kaynak (sekme değişse de sonuç buraya yazılır). */

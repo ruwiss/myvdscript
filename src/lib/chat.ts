@@ -26,10 +26,20 @@ export function sourceContext(segments: Segment[], max = CHAT_CONTEXT_MAX): stri
   return `${full.slice(0, head)}\n\n[… metnin ortası uzunluk nedeniyle çıkarıldı …]\n\n${full.slice(full.length - tail)}`;
 }
 
-export function buildChatSystem(title: string, segments: Segment[]): string {
+export function buildChatSystem(
+  title: string,
+  segments: Segment[],
+  sourceLegend?: { tag: string; title: string }[],
+): string {
   const ctx = sourceContext(segments);
   const head = title.trim() ? `Video başlığı: ${title.trim()}\n\n` : "";
-  return `${CHAT_SYSTEM_PROMPT}\n\n${head}KAYNAK METİN:\n\n${ctx || "(henüz metin yok)"}`;
+  const multi =
+    sourceLegend && sourceLegend.length > 1
+      ? `Bu metin ${sourceLegend.length} farklı videodan harmanlanmış tek bir birleşik senaryodur:\n` +
+        sourceLegend.map((s) => `- ${s.tag}: ${s.title || s.tag}`).join("\n") +
+        "\n\n"
+      : "";
+  return `${CHAT_SYSTEM_PROMPT}\n\n${head}${multi}KAYNAK METİN:\n\n${ctx || "(henüz metin yok)"}`;
 }
 
 /** Kullanıcı mesajını (varsa seçili alıntıyla) modele gidecek metne çevirir. */

@@ -2,12 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { onYtdlpStatus, streamChat } from "../lib/api";
 import { segStyle } from "../lib/colors";
 import { buildInsightMessage, CUSTOM_PROMPT_PLACEHOLDER } from "../lib/prompts";
-import { markTimeAt, paragraphsOf, sentenceAtTime } from "../lib/segmentParser";
-import { activeSource, sourceLabel } from "../lib/sources";
+import { markAt, paragraphsOf, sentenceAtTime } from "../lib/segmentParser";
+import { activeSource, isMixedSource, rawSourcesOf, resolveMarkSourceId, sourceLabel } from "../lib/sources";
 import { speak } from "../lib/speech";
 import { VOICE_RECORD_EVENT } from "../lib/voice";
-import type { ChatMessage, Insight, ProcState, Project, SentenceMark, Segment, Settings } from "../lib/types";
-import { getVideoState, playAt, subscribeVideo, videoIdOf } from "../lib/youtube";
+import type { ChatMessage, Insight, ProcState, Project, SentenceMark, Segment, Settings, Source } from "../lib/types";
+import { extractVideoLinks, getVideoState, subscribeVideo, videoIdOf } from "../lib/youtube";
 import { ChatPanel } from "./ChatPanel";
 import { PromptDialog } from "./Dialogs";
 import { aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
@@ -37,10 +37,17 @@ interface Props {
   onClarify: () => void;
   onCancel: () => void;
   onResume: () => void;
-  /** Etkin (boş) kaynak için bağlantı + isteğe bağlı başlıkla başlat. */
-  onFetchUrl: (url: string, title?: string) => void;
+  /** Etkin (boş) kaynak için bağlantı + isteğe bağlı başlıkla başlat (tek ya da çoklu link). */
+  onFetchUrls: (urls: string[], title?: string) => void;
   onSelectSource: (id: string) => void;
-  onAddSource: (url: string, title?: string) => void;
+  onAddUrls: (urls: string[], title?: string) => void;
+  /** Projedeki tüm kaynak videoları tek akıcı scriptte birleştirir. */
+  onSynthesize: () => void;
+  /** Orta panelde oynatılan kaynak videonun kimliği (çoklu scriptte geçiş için). */
+  activeVideoSourceId: string | null;
+  onSelectMixVideo: (sourceId: string) => void;
+  /** Verilen kaynak videoda belirtilen saniye aralığını oynatır (gerekirse video panelini o videoya geçirir). */
+  onPlayMark: (sourceId: string, from: number, to?: number) => void;
   /** Etkin (boş) kaynak için yapıştırılan metinle başlat. */
   onFetchText: (text: string, title?: string) => void;
   onAddTextSource: (text: string, title?: string) => void;
@@ -64,14 +71,20 @@ interface Sel {
 interface ParaOpts {
   segId: string;
   para: number;
+  source: Pick<Source, "id" | "mixedFrom">;
   marks?: SentenceMark[];
   cur: { start: number; end: number } | null;
   hits?: IndexedMatch[];
   activeHit?: number;
 }
 
+const fmtClock = (sec: number) => {
+  const t = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+};
+
 /**
- * Paragrafı; açıklama vurgularını, çalan cümleyi ve cümle zamanlarını (data-t) birlikte üretir.
+ * Paragrafı; açıklama vurgularını, çalan cümleyi ve cümle zamanlarını (data-t / data-src) birlikte üretir.
  * Her parça, bulunduğu cümlenin zamanını data-t ile taşır; çift tıklayınca oradan başlamak için kullanılır.
  */
 function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: React.MouseEvent) => void, o: ParaOpts) {
@@ -92,6 +105,7 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
   for (const h of o.hits ?? []) cuts.add(h.start).add(h.end);
   const pts = [...cuts].filter((c) => c >= 0 && c <= text.length).sort((a, b) => a - b);
 
+  const mixed = isMixedSource(o.source);
   const out: React.ReactNode[] = [];
   for (let k = 0; k + 1 < pts.length; k++) {
     const a = pts[k];
@@ -101,7 +115,9 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
     const ins = ivs.find((i) => a >= i.start && a < i.end);
     const inCur = !!o.cur && a >= o.cur.start && a < o.cur.end;
     const hit = o.hits?.find((h) => a >= h.start && a < h.end);
-    const t = markTimeAt(o.marks, o.para, a);
+    const mark = markAt(o.marks, o.para, a);
+    const srcId = mark ? resolveMarkSourceId(o.source, mark) : null;
+    const tip = mixed && mark ? `${mark.sourceTag ?? "Video"} · ${fmtClock(mark.t)} (oynatmak için çift tıkla)` : undefined;
     let node: React.ReactNode = inCur ? <span className="cur">{piece}</span> : piece;
     if (hit) {
       node = (
@@ -121,7 +137,7 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
       );
     }
     out.push(
-      <span key={k} data-t={t ?? undefined}>
+      <span key={k} data-t={mark?.t} data-src={srcId ?? undefined} data-tag={mark?.sourceTag} title={tip}>
         {node}
       </span>,
     );
@@ -129,7 +145,7 @@ function renderPara(text: string, insights: Insight[], onOpen: (id: string, e: R
   return out;
 }
 
-/** Bağlantı + isteğe bağlı başlık girişi (ilk kaynak ve "＋ Kaynak" için ortak). */
+/** Bağlantı + isteğe bağlı başlık girişi (ilk kaynak ve "＋ Kaynak" için ortak; çoklu link yapıştırmayı destekler). */
 function LinkForm({
   initialUrl = "",
   initialTitle = "",
@@ -141,33 +157,44 @@ function LinkForm({
   initialTitle?: string;
   submitLabel: string;
   autoFocus?: boolean;
-  onSubmit: (url: string, title?: string) => void;
+  onSubmit: (urls: string[], title?: string) => void;
 }) {
   const [url, setUrl] = useState(initialUrl);
   const [title, setTitle] = useState(initialTitle);
-  const go = () => url.trim() && onSubmit(url.trim(), title.trim() || undefined);
+  const parsed = useMemo(() => extractVideoLinks(url), [url]);
+  const urls = parsed.links.length ? parsed.links.map((x) => x.url) : url.trim() ? [url.trim()] : [];
+  const multi = parsed.links.length > 1;
+  const go = () => urls.length && onSubmit(urls, title.trim() || undefined);
   return (
-    <div className="link-start">
-      <input
-        className="input"
-        placeholder="https://www.youtube.com/watch?v=…"
-        spellCheck={false}
-        autoFocus={autoFocus}
-        value={url}
-        onChange={(e) => setUrl(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && go()}
-      />
-      <input
-        className="input"
-        placeholder="Başlık (isteğe bağlı)"
-        spellCheck={false}
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && go()}
-      />
-      <button className="btn primary" disabled={!url.trim()} onClick={go}>
-        {submitLabel}
-      </button>
+    <div className="link-start-wrap">
+      <div className="link-start">
+        <input
+          className="input"
+          placeholder="https://www.youtube.com/watch?v=… (birden fazla link yapıştırılabilir)"
+          spellCheck={false}
+          autoFocus={autoFocus}
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && go()}
+        />
+        <input
+          className="input"
+          placeholder="Başlık (isteğe bağlı)"
+          spellCheck={false}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && go()}
+        />
+        <button className="btn primary" disabled={!urls.length} onClick={go}>
+          {multi ? `${parsed.links.length} videoyu birleştir` : submitLabel}
+        </button>
+      </div>
+      {multi && (
+        <div className="multi-link-summary compact">
+          <span className="multi-link-count">{parsed.links.length} video algılandı · Tek script olarak birleştirilecek</span>
+          {parsed.duplicateCount > 0 && <span className="muted">{parsed.duplicateCount} tekrar atlandı</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -219,14 +246,14 @@ function SourceForm({
   initialTitle,
   submitLabel,
   autoFocus,
-  onUrl,
+  onUrls,
   onText,
 }: {
   initialUrl?: string;
   initialTitle?: string;
   submitLabel: string;
   autoFocus?: boolean;
-  onUrl: (url: string, title?: string) => void;
+  onUrls: (urls: string[], title?: string) => void;
   onText: (text: string, title?: string) => void;
 }) {
   const [mode, setMode] = useState<"url" | "text">("url");
@@ -241,7 +268,7 @@ function SourceForm({
         </button>
       </div>
       {mode === "url" ? (
-        <LinkForm initialUrl={initialUrl} initialTitle={initialTitle} submitLabel={submitLabel} autoFocus={autoFocus} onSubmit={onUrl} />
+        <LinkForm initialUrl={initialUrl} initialTitle={initialTitle} submitLabel={submitLabel} autoFocus={autoFocus} onSubmit={onUrls} />
       ) : (
         <TextForm submitLabel={submitLabel} autoFocus onSubmit={onText} />
       )}
@@ -264,9 +291,13 @@ export function LeftPane({
   onEditText,
   onCancel,
   onResume,
-  onFetchUrl,
+  onFetchUrls,
   onSelectSource,
-  onAddSource,
+  onAddUrls,
+  onSynthesize,
+  activeVideoSourceId,
+  onSelectMixVideo,
+  onPlayMark,
   onFetchText,
   onAddTextSource,
   onRemoveSource,
@@ -482,24 +513,29 @@ export function LeftPane({
     void speak(sel.quote).then((ok) => ok || onToast("Ses çalınamadı (internet bağlantısını kontrol et)", "error"));
   };
 
-  // Orta paneldeki gömülü video: çalan cümlenin vurgusu.
+  // Orta paneldeki gömülü video: çalan cümlenin vurgusu (çoklu scriptte etkin videoya göre eşleşir).
   const vs = useSyncExternalStore(subscribeVideo, getVideoState);
-  const videoId = videoIdOf(source.url);
+  const mixed = isMixedSource(source);
+  const activeVideoSrc = mixed
+    ? (project.sources.find((s) => s.id === activeVideoSourceId) ?? null)
+    : source;
+  const videoId = activeVideoSrc ? videoIdOf(activeVideoSrc.url) : null;
   const hasVideo = !!videoId && segments.some((s) => s.marks?.length);
   // Vurgu yalnızca video çalarken: duraklayınca ya da cümle bitince seçili kalmaz.
   const activeSent = useMemo(() => {
     if (!hasVideo || vs.videoId !== videoId || !vs.ready || !vs.playing) return null;
+    const filterSrcId = mixed ? activeVideoSrc?.id : undefined;
     let best: { segId: string; para: number; start: number; end: number; t: number } | null = null;
     for (const s of segments) {
       const lens = (paras.get(s.id) ?? []).map((p) => p.length);
-      const r = sentenceAtTime(s.marks, lens, vs.time);
+      const r = sentenceAtTime(s.marks, lens, vs.time, filterSrcId);
       if (!r) continue;
-      const t = markTimeAt(s.marks, r.para, r.start) ?? 0;
+      const t = markAt(s.marks, r.para, r.start)?.t ?? 0;
       if (!best || t > best.t) best = { segId: s.id, ...r, t };
     }
     return best;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vs.time, vs.ready, vs.playing, vs.videoId, hasVideo, segments, paras]);
+  }, [vs.time, vs.ready, vs.playing, vs.videoId, hasVideo, mixed, activeVideoSrc?.id, segments, paras]);
 
   useEffect(() => {
     const close = (e: MouseEvent) => !procRef.current?.contains(e.target as Node) && setProcMenu(false);
@@ -522,7 +558,8 @@ export function LeftPane({
   // Açıklama vurgulu cümlelerde de geçerlidir: kart açılmaz, video o cümleye gider.
   const onParaDoubleClick = (e: React.MouseEvent<HTMLParagraphElement>) => {
     const el = e.target as HTMLElement;
-    const tAttr = el.closest<HTMLElement>("[data-t]")?.dataset.t;
+    const span = el.closest<HTMLElement>("[data-t]");
+    const tAttr = span?.dataset.t;
     if (tAttr == null || !hasVideo) return;
     if (el.closest("mark.hl")) {
       window.clearTimeout(openTimer.current);
@@ -532,14 +569,16 @@ export function LeftPane({
     window.getSelection()?.removeAllRanges();
     setSel(null);
     const t = Number(tAttr);
+    const targetSrcId = span?.dataset.src || activeVideoSrc?.id || source.id;
     const segId = el.closest<HTMLElement>("p[data-seg]")?.dataset.seg;
     const marks = segments.find((s) => s.id === segId)?.marks;
-    const end = marks?.find((m) => m.t > t)?.t ?? t + 25; // sonraki cümlenin başı; yoksa kısa bir pencere
-    try {
-      playAt(t, end);
-    } catch (err: any) {
-      onToast(`Video oynatılamadı: ${err?.message ?? err}`, "error");
-    }
+    const nextSame = marks?.find((m) => {
+      if (m.t <= t) return false;
+      if (!mixed) return true;
+      return resolveMarkSourceId(source, m) === targetSrcId && m.t - t <= 45;
+    });
+    const end = nextSame?.t ?? t + (mixed ? 20 : 25);
+    onPlayMark(targetSrcId, t, end);
   };
 
   // Seçim balonu ekranın dışına taşmasın diye yatay konumu sınırlanır (üç düğme ~250px).
@@ -614,6 +653,23 @@ export function LeftPane({
 
   const busyElsewhere = proc.running && !mine;
   const hasContent = !!source.transcriptRaw || segments.length > 0;
+  const rawSources = useMemo(() => rawSourcesOf(project), [project]);
+  const canSynthesize = rawSources.filter((s) => s.url.trim() || s.transcriptRaw.trim() || s.segments.length > 0).length >= 2;
+  const hasMixedTab = project.sources.some((s) => isMixedSource(s) && !s.clarifiedFrom);
+  const mixLegend = useMemo(() => {
+    if (!mixed) return [];
+    return (source.mixedFrom ?? [])
+      .map((ref) => {
+        const s = project.sources.find((x) => x.id === ref.sourceId);
+        if (!s) return null;
+        return { tag: ref.tag, source: s, title: s.title.trim() || sourceLabel(s, project.sources.indexOf(s)) };
+      })
+      .filter((x): x is { tag: string; source: Source; title: string } => !!x);
+  }, [mixed, source.mixedFrom, project.sources]);
+  const failedSources = useMemo(
+    () => (mixed ? rawSources.filter((s) => !!s.fetchError && !s.transcriptRaw.trim()) : []),
+    [mixed, rawSources],
+  );
   const showTabs = project.sources.length > 1 || !!source.url || hasContent;
   const history = source.history ?? [];
   const fmtTime = (t: number) => new Date(t).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -647,10 +703,12 @@ export function LeftPane({
           <>
             <span className="muted">
               {proc.phase === "transcript"
-                ? `Altyazı çekiliyor… ${elapsed} sn`
+                ? `${proc.progress?.label || "Altyazı çekiliyor…"} · ${elapsed} sn`
                 : proc.phase === "subs"
                   ? `Altyazı listesi alınıyor… ${elapsed} sn`
-                  : `İşleniyor ${proc.progress?.done ?? 0}/${proc.progress?.total ?? "?"}`}
+                  : proc.phase === "plan"
+                    ? `${proc.progress?.label || "Kurgu planlanıyor…"} ${elapsed} sn`
+                    : proc.progress?.label || `İşleniyor ${proc.progress?.done ?? 0}/${proc.progress?.total ?? "?"}`}
             </span>
             <button className="btn small" onClick={onCancel}>İptal</button>
           </>
@@ -662,21 +720,22 @@ export function LeftPane({
         ) : busyElsewhere ? (
           <span className="muted">Başka bir kaynak işleniyor…</span>
         ) : (
-          (hasContent || !!source.url) && (
+          (hasContent || !!source.url || mixed) && (
             <div className="dropdown" ref={procRef}>
               <button className="btn small" onClick={() => setProcMenu(!procMenu)} title="Altyazıyı AI ile yeniden işle">
                 Yeniden işle ▾
               </button>
               {procMenu && (
                 <div className="menu right proc-menu">
-                  {source.transcriptRaw && (
+                  {(source.transcriptRaw || mixed) && (
                     <button
                       onClick={() => {
                         closeMenu();
                         onReprocess();
                       }}
                     >
-                      Yeniden işle <span className="muted">Varsayılan istemle</span>
+                      {mixed ? "Yeniden birleştir" : "Yeniden işle"}{" "}
+                      <span className="muted">{mixed ? "Tüm kaynaklardan yeniden sentezle" : "Varsayılan istemle"}</span>
                     </button>
                   )}
                   {segments.length > 0 && (
@@ -735,27 +794,54 @@ export function LeftPane({
       </div>
       {showTabs && (
         <div className="source-tabs" role="tablist">
-          {project.sources.map((s, i) => (
-            <div
-              key={s.id}
-              className={"source-tab" + (s.id === source.id ? " on" : "") + (proc.running && proc.sourceId === s.id ? " busy" : "")}
-            >
-              <button
-                className="source-tab-btn"
-                role="tab"
-                aria-selected={s.id === source.id}
-                title={s.url ? `${sourceLabel(s, i)}\n${s.url}` : sourceLabel(s, i)}
-                onClick={() => onSelectSource(s.id)}
+          {project.sources.map((s, i) => {
+            const tabMixed = isMixedSource(s);
+            const tabErr = !!s.fetchError && !s.transcriptRaw.trim();
+            return (
+              <div
+                key={s.id}
+                className={
+                  "source-tab" +
+                  (s.id === source.id ? " on" : "") +
+                  (proc.running && proc.sourceId === s.id ? " busy" : "") +
+                  (tabMixed ? " mix" : "") +
+                  (tabErr ? " err" : "")
+                }
               >
-                {sourceLabel(s, i)}
-              </button>
-              {(project.sources.length > 1 || s.url || s.transcriptRaw || s.segments.length > 0) && (
-                <button className="source-tab-x" title="Kaynağı sil" aria-label="Kaynağı sil" onClick={() => onRemoveSource(s.id)}>
-                  ×
+                <button
+                  className="source-tab-btn"
+                  role="tab"
+                  aria-selected={s.id === source.id}
+                  title={
+                    tabErr
+                      ? `${sourceLabel(s, i)}\nHata: ${s.fetchError}`
+                      : s.url
+                        ? `${sourceLabel(s, i)}\n${s.url}`
+                        : sourceLabel(s, i)
+                  }
+                  onClick={() => onSelectSource(s.id)}
+                >
+                  {tabMixed && <span className="source-mix-icon" aria-hidden="true">✦ </span>}
+                  {sourceLabel(s, i)}
                 </button>
-              )}
-            </div>
-          ))}
+                {(project.sources.length > 1 || s.url || s.transcriptRaw || s.segments.length > 0) && (
+                  <button className="source-tab-x" title="Kaynağı sil" aria-label="Kaynağı sil" onClick={() => onRemoveSource(s.id)}>
+                    ×
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {canSynthesize && (
+            <button
+              className="source-mix-btn"
+              disabled={proc.running}
+              title={hasMixedTab ? "Tüm kaynak videoları tek akıcı scriptte yeniden birleştir" : "Projedeki videoları tek akıcı scriptte birleştir"}
+              onClick={onSynthesize}
+            >
+              ✦ {hasMixedTab ? "Yeniden birleştir" : "Birleştir"}
+            </button>
+          )}
           <button
             className="source-add"
             disabled={proc.running}
@@ -766,14 +852,55 @@ export function LeftPane({
           </button>
         </div>
       )}
+      {mixed && (mixLegend.length > 0 || failedSources.length > 0) && (
+        <div className="mix-bar" role="region" aria-label="Birleşik kaynak videoları">
+          {mixLegend.map((item) => {
+            const playable = !!videoIdOf(item.source.url);
+            const isActiveVideo = item.source.id === activeVideoSrc?.id;
+            return (
+              <div key={item.source.id} className={"mix-chip" + (isActiveVideo ? " on" : "")}>
+                <button
+                  type="button"
+                  className="mix-chip-main"
+                  onClick={() => (playable ? onSelectMixVideo(item.source.id) : onSelectSource(item.source.id))}
+                  title={playable ? `Video panelinde aç: ${item.title}` : item.title}
+                >
+                  <span className="mix-tag">{item.tag}</span>
+                  <span className="ellipsis">{item.title}</span>
+                </button>
+                <button
+                  type="button"
+                  className="mix-chip-tab"
+                  onClick={() => onSelectSource(item.source.id)}
+                  title="Bu kaynağın kendi sekmesine git (altyazı / yeniden dene)"
+                  aria-label={`${item.tag} sekmesine git`}
+                >
+                  ↗
+                </button>
+              </div>
+            );
+          })}
+          {failedSources.map((fs, i) => (
+            <button
+              key={fs.id}
+              type="button"
+              className="mix-chip fail"
+              onClick={() => onSelectSource(fs.id)}
+              title={`Altyazı alınamadı: ${fs.fetchError}\nDüzeltmek veya başka altyazı seçmek için tıkla`}
+            >
+              <span>! {sourceLabel(fs, i)} (alınamadı)</span>
+            </button>
+          ))}
+        </div>
+      )}
       {adding && (
         <div className="source-add-form">
           <SourceForm
             submitLabel="Ekle"
             autoFocus
-            onUrl={(u, t) => {
+            onUrls={(urls, t) => {
               setAdding(false);
-              onAddSource(u, t);
+              onAddUrls(urls, t);
             }}
             onText={(text, t) => {
               setAdding(false);
@@ -783,9 +910,9 @@ export function LeftPane({
         </div>
       )}
       {busyHere && (proc.phase === "transcript" || proc.phase === "subs") && (
-        <div className="ytdlp-note muted">{note || "İşlem başlatılıyor…"}</div>
+        <div className="ytdlp-note muted">{note || proc.progress?.label || "İşlem başlatılıyor…"}</div>
       )}
-      {busyHere && proc.phase === "ai" && (
+      {busyHere && (proc.phase === "ai" || proc.phase === "plan" || (proc.phase === "transcript" && (proc.progress?.total ?? 0) > 1)) && (
         <div className="progress"><div style={{ width: `${Math.max(4, pct)}%` }} /></div>
       )}
       {proc.error && mine && (
@@ -795,7 +922,20 @@ export function LeftPane({
             {proc.resumable && (
               <button className="btn small" onClick={onResume}>Kaldığı yerden devam et</button>
             )}
-            {(source.transcriptRaw || source.url.trim()) && (
+            {(source.transcriptRaw || source.url.trim() || mixed) && (
+              <button className="btn small" onClick={onReprocess}>Yeniden dene</button>
+            )}
+          </span>
+        </div>
+      )}
+      {!proc.error && !busyHere && source.fetchError && !source.transcriptRaw && (
+        <div className="banner error">
+          <span>Altyazı alınamadı: {source.fetchError}</span>
+          <span className="banner-actions">
+            {source.url.trim() && (
+              <button className="btn small" onClick={onPickSubtitle}>Başka altyazı seç…</button>
+            )}
+            {source.url.trim() && (
               <button className="btn small" onClick={onReprocess}>Yeniden dene</button>
             )}
           </span>
@@ -844,19 +984,22 @@ export function LeftPane({
             {segments.length === 0 && !busyHere && !queued && (
               <div className="empty start-empty">
                 <p className="start-title">Henüz kaynak metin yok</p>
-                <p className="muted">Bir YouTube bağlantısı yapıştırın (altyazı çekilip Türkçe'ye düzenlenir) ya da kendi metninizi olduğu gibi ekleyin.</p>
+                <p className="muted">Bir ya da birden fazla YouTube bağlantısı yapıştırın (altyazılar çekilip Türkçe'ye düzenlenir/birleştirilir) ya da kendi metninizi olduğu gibi ekleyin.</p>
                 <SourceForm
                   key={source.id}
                   initialUrl={source.url}
                   initialTitle={source.title}
                   submitLabel="Başlat"
-                  onUrl={onFetchUrl}
+                  onUrls={onFetchUrls}
                   onText={onFetchText}
                 />
               </div>
             )}
             {segments.map((seg, i) => {
               const st = segStyle(i, settings.segmentTint);
+              const segTags = mixed
+                ? [...new Set((seg.marks ?? []).map((m) => m.sourceTag).filter((x): x is string => !!x))]
+                : [];
               return (
                 <section
                   key={seg.id}
@@ -865,7 +1008,25 @@ export function LeftPane({
                   style={{ background: st.bg }}
                 >
                   <div className="seg-label" style={{ color: st.label }}>
-                    {renderHighlightedText(seg.title, searchHits.titles.get(seg.id), activeHit)}
+                    <span>{renderHighlightedText(seg.title, searchHits.titles.get(seg.id), activeHit)}</span>
+                    {segTags.length > 0 && (
+                      <span className="seg-sources">
+                        {segTags.map((tag) => {
+                          const ref = source.mixedFrom?.find((m) => m.tag.toUpperCase() === tag.toUpperCase());
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              className={"seg-src-badge" + (ref?.sourceId === activeVideoSrc?.id ? " on" : "")}
+                              title={ref ? `${tag} videosunu orta panelde aç` : tag}
+                              onClick={() => ref && onSelectMixVideo(ref.sourceId)}
+                            >
+                              {tag}
+                            </button>
+                          );
+                        })}
+                      </span>
+                    )}
                     <button
                       className="seg-mic"
                       onClick={() =>
@@ -884,6 +1045,7 @@ export function LeftPane({
                       {renderPara(p, source.insights, onMarkClick, {
                         segId: seg.id,
                         para: pi,
+                        source,
                         marks: seg.marks,
                         cur:
                           activeSent && activeSent.segId === seg.id && activeSent.para === pi
@@ -912,6 +1074,7 @@ export function LeftPane({
               messages={source.chat ?? []}
               settings={settings}
               models={models}
+              sourceLegend={mixed ? mixLegend.map((x) => ({ tag: x.tag, title: x.title })) : undefined}
               quote={chatQuote}
               onClearQuote={() => setChatQuote(null)}
               onChange={(msgs) => onChat(source.id, msgs)}

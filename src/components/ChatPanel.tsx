@@ -13,6 +13,8 @@ interface Props {
   messages: ChatMessage[];
   settings: Settings;
   models: string[];
+  /** Çoklu video birleşik scripti için kaynak video listesi (V1, V2…). */
+  sourceLegend?: { tag: string; title: string }[];
   /** Seçim balonundaki "Sor" ile eklenen alıntı. */
   quote: string | null;
   onClearQuote: () => void;
@@ -22,7 +24,7 @@ interface Props {
 }
 
 /** Kaynak metin bağlamında, seçilen modelle çok turlu soru-cevap. */
-export function ChatPanel({ title, segments, messages, settings, models, quote, onClearQuote, onChange, onClose, onToast }: Props) {
+export function ChatPanel({ title, segments, messages, settings, models, sourceLegend, quote, onClearQuote, onChange, onClose, onToast }: Props) {
   const fallback = insightModelOf(settings);
   // API ve her CLI profili için seçilen sohbet modeli ayrı hatırlanır.
   const cli = activeCli(settings);
@@ -109,7 +111,7 @@ export function ChatPanel({ title, segments, messages, settings, models, quote, 
     const h = streamChat({
       ai: settings,
       model: useModel,
-      system: buildChatSystem(title, segments),
+      system: buildChatSystem(title, segments, sourceLegend),
       history: chatHistory(before),
       user: chatUserText(ask),
       temperature: settings.temperature,

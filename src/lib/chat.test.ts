@@ -23,6 +23,16 @@ describe("sohbet bağlamı", () => {
     expect(s).toContain("## A\n\nmetin");
   });
 
+  it("çoklu video kaynak listesini sohbet sistem istemine ekler", () => {
+    const s = buildChatSystem("Birleşik", [seg("A", "metin")], [
+      { tag: "V1", title: "Birinci" },
+      { tag: "V2", title: "İkinci" },
+    ]);
+    expect(s).toContain("2 farklı videodan harmanlanmış");
+    expect(s).toContain("- V1: Birinci");
+    expect(s).toContain("- V2: İkinci");
+  });
+
   it("alıntılı soruyu ve geçmişi kurar", () => {
     expect(chatUserText({ text: "Bu ne?", quote: "x\ny" })).toBe("Metinden alıntı:\n> x y\n\nBu ne?");
     const msgs: ChatMessage[] = [
