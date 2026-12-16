@@ -420,6 +420,14 @@ export default function App() {
     (fn: (t: VoiceTake[]) => VoiceTake[]) => mutate((p) => ({ ...p, takes: fn(p.takes ?? []) })),
     [mutate],
   );
+  const patchPronunciations = useCallback(
+    (fn: (cur: { map: Record<string, string>; ignored: string[] }) => { map: Record<string, string>; ignored: string[] }) =>
+      mutate((p) => {
+        const next = fn({ map: p.pronunciations ?? {}, ignored: p.pronunciationsIgnored ?? [] });
+        return { ...p, pronunciations: next.map, pronunciationsIgnored: next.ignored };
+      }),
+    [mutate],
+  );
   const onMeta = useCallback(
     (path: string, meta: ImageMeta | null) =>
       mutate((p) => {
@@ -548,6 +556,7 @@ export default function App() {
               onTimed={onTimed}
               onPatchTimed={patchTimed}
               onPatchTakes={patchTakes}
+              onPatchPronunciations={patchPronunciations}
               onMeta={onMeta}
               onToast={toast}
               registerGetDoc={registerGetDoc}

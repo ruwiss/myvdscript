@@ -28,6 +28,9 @@ import { acceptSuggestions, ClarifySuggestions, rejectSuggestions, setSuggestion
 import { PaneSearchBar, SearchIcon, usePaneSearch } from "./PaneSearchBar";
 import { scrollActiveSearchMatch, SearchHighlight, setSearchHighlight } from "./searchHighlightExt";
 import { clampMatchIndex, type PaneSearchRequest } from "../lib/paneSearch";
+import { usePronunciations, type PronPatchFn } from "../hooks/usePronunciations";
+import { PronunciationHints } from "./pronunciationExt";
+import { PronunciationMenu } from "./PronunciationMenu";
 
 export type RightTab = "write" | "timed" | "voice";
 
@@ -43,6 +46,7 @@ interface Props {
   onTimed: (doc: TimedDoc) => void;
   onPatchTimed: (fn: (d: TimedDoc) => TimedDoc) => void;
   onPatchTakes: (fn: (t: VoiceTake[]) => VoiceTake[]) => void;
+  onPatchPronunciations: PronPatchFn;
   onMeta: (path: string, meta: ImageMeta | null) => void;
   onToast: (msg: string, kind?: "error" | "info") => void;
   registerGetDoc: (fn: () => any) => void;
@@ -58,7 +62,7 @@ const looksLikeMarkdown = (t: string) =>
 const UNDO_WINDOW_MS = 30_000;
 const MEDIA_EXTENSIONS = ["mp3", "m4a", "wav", "ogg", "flac", "aac", "opus", "wma", "mpeg", "mpga", "mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "flv", "ts"];
 
-export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings, onDoc, onTimed, onPatchTimed, onPatchTakes, onMeta, onToast, registerGetDoc, onCopy, onCount, searchRequest }: Props) {
+export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings, onDoc, onTimed, onPatchTimed, onPatchTakes, onPatchPronunciations, onMeta, onToast, registerGetDoc, onCopy, onCount, searchRequest }: Props) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   // Seçim balonu: dinle (kısa seçimlerde) ve AI notuna çevir/notu kaldır
   const [pick, setPick] = useState<{ text: string; x: number; y: number; speak: boolean; note: boolean } | null>(null);
@@ -78,6 +82,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
   const [reviewing, setReviewing] = useState<{ done: number; total: number } | null>(null);
   const [suggCount, setSuggCount] = useState(0);
   const reviewRef = useRef<ReviewRun | null>(null);
+  const pronScheduleRef = useRef<() => void>(() => {});
 
   // Resim takibi: editör ve zamanlı altyazı birlikte değerlendirilir; hiçbirinde kalmayan resim silinir.
   const known = useRef<Set<string>>(new Set([...collectImagePaths(project.editorDoc), ...collectTimedPaths(project.timed)]));
@@ -150,6 +155,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
       MarkdownEnter,
       ClarifySuggestions.configure({ onChange: (list) => setSuggCount(list.length) }),
       SearchHighlight.configure({ onMatchesChange: setEditorMatchCount }),
+      PronunciationHints.configure({ initialMap: project.pronunciations ?? {}, initialVisible: localStorage.getItem("sa.showPronunciations") !== "0" }),
     ],
     content: project.editorDoc ?? "",
     shouldRerenderOnTransaction: true,
@@ -219,9 +225,12 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
       editorPaths.current = collectImagePaths(doc);
       editorAtts.current = hasScriptAtts(doc);
       reconcile();
+      pronScheduleRef.current();
     },
   });
   editorRef.current = editor;
+  const pron = usePronunciations({ project, editor, editorRef, settings, onPatchPronunciations, onToast, onOpenSettings });
+  pronScheduleRef.current = pron.scheduleAuto;
 
   /** Seçili metni AI notuna çevirir; seçimde zaten not varsa not işaretini kaldırır. */
   const toggleNote = (remove: boolean) => {
@@ -525,6 +534,21 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
         >
           <SearchIcon />
         </button>
+        {writeTab && (
+          <PronunciationMenu
+            map={pron.map}
+            visible={pron.visible}
+            busy={pron.busy}
+            ignoredCount={pron.ignoredCount}
+            onToggleVisible={pron.toggleVisible}
+            onRefresh={() => void pron.refresh()}
+            onCancel={pron.cancel}
+            onSaveEntry={pron.saveEntry}
+            onRemoveEntry={pron.removeEntry}
+            onClearIgnored={pron.clearIgnored}
+            onSpeak={play}
+          />
+        )}
         {writeTab && (
           <button
             className="btn small"

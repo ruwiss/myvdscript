@@ -1094,3 +1094,71 @@ button.vf-title:hover { color: var(--text); }
 .reader-scroll:focus, .vp-flow:focus { outline: none; }
 .search-hit, mark.search-hit { background: rgba(242, 180, 77, .28); color: inherit; border-radius: 3px; padding: 0; }
 .search-hit-active, mark.search-hit-active { background: rgba(255, 168, 52, .78); color: #14151b; border-radius: 3px; box-shadow: 0 0 0 1px rgba(255, 204, 118, .92); }
+
+/* Senaryo: yabancı kelimeler için Türkçe okunuş ipuçları (yalnızca görsel, kopyalanmaz) */
+.tiptap-editor .pron-word,
+.tiptap-editor .pron-word-part {
+  text-decoration: underline dotted rgba(108, 140, 255, .42);
+  text-underline-offset: 3px;
+}
+.tiptap-editor .pron-word::after {
+  content: " (" attr(data-pron) ")";
+  display: inline-block;
+  font-family: var(--ui-font);
+  font-size: .74em;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0;
+  color: #9bb1ff;
+  background: rgba(108, 140, 255, .13);
+  border: 1px solid rgba(108, 140, 255, .24);
+  border-radius: 5px;
+  padding: 0 5px;
+  margin: 0 1px 0 4px;
+  vertical-align: .05em;
+  text-decoration: none;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+.tiptap-editor .pron-word.search-hit::after,
+.tiptap-editor .pron-word.search-hit-active::after {
+  background: #1d2233;
+  border-color: rgba(108, 140, 255, .45);
+  color: #b7c8ff;
+}
+
+.pron-btn { position: relative; display: flex; flex: none; }
+.pron-main, .pron-arrow {
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.pron-main:hover, .pron-arrow:hover { background: #2b2f3e; border-color: #3a3f55; color: var(--text); }
+.pron-main { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px 0 0 6px; white-space: nowrap; }
+.pron-arrow { padding: 3px 6px; border-radius: 0 6px 6px 0; border-left: none; }
+.pron-btn.on .pron-main, .pron-btn.on .pron-arrow { background: #232a42; border-color: #3a4775; color: #c7d4ff; }
+.pron-btn.on .pron-main:hover, .pron-btn.on .pron-arrow:hover { background: #2b3452; border-color: #4b5d99; color: #fff; }
+.pron-count { font-size: 10.5px; line-height: 1.3; padding: 0 5px; border-radius: 999px; background: rgba(108, 140, 255, .22); color: #cdd9ff; font-variant-numeric: tabular-nums; }
+.pron-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pron-pulse 1s ease-in-out infinite; }
+@keyframes pron-pulse { 50% { opacity: .28; transform: scale(.8); } }
+
+.pron-menu { min-width: 340px; max-width: min(400px, 90vw); padding: 10px; gap: 8px; }
+.pron-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.pron-head-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pron-head-text b { font-size: 13px; font-weight: 600; }
+.pron-head-text .muted { font-size: 11px; }
+.pron-list { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+.pron-row { display: grid; grid-template-columns: minmax(84px, 1fr) minmax(110px, 1.2fr) auto auto; align-items: center; gap: 5px; }
+.pron-key { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.pron-input { padding: 4px 7px; font-size: 12px; border-radius: 6px; }
+.pron-act { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; }
+.pron-del:hover { color: var(--danger); }
+.pron-empty { padding: 10px 4px; font-size: 12px; line-height: 1.5; text-align: center; }
+.pron-add { display: grid; grid-template-columns: 1fr 1fr auto; gap: 5px; padding-top: 6px; border-top: 1px solid var(--line); }
+.pron-foot { display: flex; justify-content: flex-end; }

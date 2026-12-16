@@ -131,6 +131,10 @@ export interface Project {
   sources: Source[];
   activeSourceId: string;
   editorDoc: any | null; // TipTap JSON
+  /** Senaryodaki yabancı kelimelerin Türkçe okunuşları (kelime → okunuş); kopyalanan metne dahil edilmez. */
+  pronunciations?: Record<string, string>;
+  /** Kullanıcının okunuşunu kaldırdığı kelimeler (otomatik analiz tekrar eklemez). */
+  pronunciationsIgnored?: string[];
   timed?: TimedDoc | null;
   /** Senaryonun parça parça ses kayıtları. */
   takes?: VoiceTake[];
