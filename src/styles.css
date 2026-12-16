@@ -1209,26 +1209,37 @@ button.vf-title:hover { color: var(--text); }
 .seg-src-badge { border: 1px solid #ffffff1c; background: #ffffff0c; color: inherit; font: 700 10px/1 var(--ui-font); padding: 2px 5px; border-radius: 4px; cursor: pointer; opacity: .78; }
 .seg-src-badge:hover, .seg-src-badge.on { opacity: 1; background: var(--accent-2); border-color: var(--accent); color: #fff; }
 
-/* Sol panel: özel isimler ve yabancı terimler (12 belirgin renk, arama ve oynatma vurgularıyla uyumlu) */
-.ent-term { border-radius: 3px; padding: 0 2px; font-weight: 500; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-.ent-c0  { color: #7dd3fc; background: rgba(125, 211, 252, .13); }
-.ent-c1  { color: #6ee7b7; background: rgba(110, 231, 183, .13); }
-.ent-c2  { color: #fda4af; background: rgba(253, 164, 175, .14); }
-.ent-c3  { color: #c4b5fd; background: rgba(196, 181, 253, .14); }
-.ent-c4  { color: #fdba74; background: rgba(253, 186, 116, .13); }
-.ent-c5  { color: #5eead4; background: rgba(94, 234, 212, .13); }
-.ent-c6  { color: #f0abfc; background: rgba(240, 171, 252, .14); }
-.ent-c7  { color: #bef264; background: rgba(190, 242, 100, .12); }
-.ent-c8  { color: #93c5fd; background: rgba(147, 197, 253, .14); }
-.ent-c9  { color: #fde047; background: rgba(253, 224, 71, .12); }
-.ent-c10 { color: #fca5a5; background: rgba(252, 165, 165, .14); }
-.ent-c11 { color: #67e8f9; background: rgba(103, 232, 249, .13); }
-.seg-label .ent-term { font-weight: 700; }
+/* Sol panel: özel isimler ve yabancı terimler (göz yormayan, düşük doygunluklu 12 renk) */
+.ent-term {
+  border-bottom: 1.5px solid color-mix(in srgb, currentColor 32%, transparent);
+  border-radius: 1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background .12s, border-color .12s;
+}
+.ent-term:hover {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border-bottom-color: color-mix(in srgb, currentColor 62%, transparent);
+}
+.ent-c0  { color: #a6c8df; } /* yumuşak gök mavisi */
+.ent-c1  { color: #a3cbb8; } /* yumuşak adaçayı */
+.ent-c2  { color: #d9adb6; } /* soluk gül */
+.ent-c3  { color: #bfb8de; } /* yumuşak lavanta */
+.ent-c4  { color: #dabca0; } /* sıcak kum / kayısı */
+.ent-c5  { color: #99c8c4; } /* soluk camgöbeği */
+.ent-c6  { color: #d1b4d4; } /* yumuşak lila */
+.ent-c7  { color: #becba0; } /* yumuşak zeytin */
+.ent-c8  { color: #a8bce0; } /* yumuşak slate mavi */
+.ent-c9  { color: #dad0a3; } /* soluk şampanya */
+.ent-c10 { color: #d9b0a5; } /* yumuşak terakota */
+.ent-c11 { color: #a0cbd4; } /* soluk sis mavisi */
+.seg-label .ent-term { font-weight: 700; border-bottom-width: 1px; }
 .reader-scroll span.cur .ent-term { background: transparent; }
 mark.search-hit .ent-term { background: transparent; }
-mark.search-hit-active .ent-term { color: #14151b; background: transparent; }
+mark.search-hit-active .ent-term { color: #14151b; background: transparent; border-bottom-color: rgba(20, 21, 27, .45); }
 
 /* Sol panel: tüm metinlerde toplu bul-ve-değiştir iletişim kutusu */
 .left-replace-modal { width: min(440px, calc(100vw - 28px)); }
 .left-replace-meta { font-size: 12.5px; color: var(--text); min-height: 18px; }
 .left-replace-colors { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; padding-top: 2px; }
+.left-replace-colors .ent-term { border-bottom: none; border-radius: 5px; padding: 1px 6px; background: color-mix(in srgb, currentColor 11%, transparent); border: 1px solid color-mix(in srgb, currentColor 26%, transparent); }
