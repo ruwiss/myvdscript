@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignPunctuation, buildTimeline, encodeWav, fmtDur, locate, moveTake, packBatches, splitWords, takeParagraphs, takesText, takesToTimed, trimTakeTranscript } from "./voice";
+import { alignPunctuation, buildTimeline, encodeWav, fmtDur, groupTakes, locate, moveTake, packBatches, splitWords, takeParagraphs, takesText, takesToTimed, trimTakeTranscript } from "./voice";
 import type { VoiceTake } from "./types";
 
 const take = (id: string, duration: number, extra: Partial<VoiceTake> = {}): VoiceTake => ({ id, file: `${id}.webm`, duration, createdAt: 0, ...extra });
@@ -120,6 +120,15 @@ describe("paragraflar", () => {
       ["x", 1],
     ]);
     expect(g[0].title).toBe("X");
+  });
+
+  it("aynı segmentId'ye sahip farklı kaynak sekmelerinin kayıtlarını ayrı gruplar", () => {
+    const t1 = { take: { ...take("1", 2), link: { sourceId: "src-a", segmentId: "s0", title: "Giriş A" } } };
+    const t2 = { take: { ...take("2", 2), link: { sourceId: "src-b", segmentId: "s0", title: "Giriş B" } } };
+    const g = groupTakes([t1, t2]);
+    expect(g).toHaveLength(2);
+    expect(g[0]).toMatchObject({ sourceId: "src-a", segmentId: "s0", title: "Giriş A" });
+    expect(g[1]).toMatchObject({ sourceId: "src-b", segmentId: "s0", title: "Giriş B" });
   });
 });
 

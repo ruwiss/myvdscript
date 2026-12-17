@@ -27,6 +27,7 @@ interface Props {
   onToTimed: (doc: TimedDoc, words: number) => void;
   onInsertText: (paragraphs: ReturnType<typeof takeParagraphs>) => void;
   onOpenSettings: () => void;
+  onSelectSource?: (sourceId: string) => void;
   onToast: (msg: string, kind?: "error" | "info") => void;
   searchQuery?: string;
   searchActiveIndex?: number;
@@ -57,12 +58,16 @@ const modalOpen = () => !!document.querySelector(".modal-back");
 const phaseOf = (r: { current: RecState | null }) => r.current?.phase;
 
 function scrollToSegment(segmentId: string) {
-  const el = document.querySelector<HTMLElement>(`[data-segid="${CSS.escape(segmentId)}"]`);
-  if (!el) return;
-  el.scrollIntoView({ behavior: "smooth", block: "start" });
-  el.classList.remove("seg-flash");
-  void el.offsetWidth;
-  el.classList.add("seg-flash");
+  const go = () => {
+    const el = document.querySelector<HTMLElement>(`[data-segid="${CSS.escape(segmentId)}"]`);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    el.classList.remove("seg-flash");
+    void el.offsetWidth;
+    el.classList.add("seg-flash");
+    return true;
+  };
+  if (!go()) requestAnimationFrame(() => void go());
 }
 
 function Meter({ level }: { level: number }) {
@@ -117,7 +122,7 @@ const I = {
 
 // ---------------------------------------------------------------- Panel
 
-export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTakes, onToTimed, onInsertText, onOpenSettings, onToast, searchQuery = "", searchActiveIndex = 0, searchNavTick = 0, onSearchCount }: Props) {
+export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTakes, onToTimed, onInsertText, onOpenSettings, onSelectSource, onToast, searchQuery = "", searchActiveIndex = 0, searchNavTick = 0, onSearchCount }: Props) {
   const takes = useMemo(() => project.takes ?? [], [project.takes]);
   const takesRef = useRef(takes);
   takesRef.current = takes;
@@ -1018,12 +1023,13 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
   let liveSlot: { para: number; before: number | null } | "tail" | null = null;
   if (insertAt >= 0) {
     const recSeg = rec?.link?.segmentId ?? null;
+    const recSrc = rec?.link?.sourceId ?? null;
     const inner = paragraphs.findIndex((p) => insertAt > p.items[0].index && insertAt <= p.items[p.items.length - 1].index);
     if (inner >= 0) liveSlot = { para: inner, before: insertAt };
     else {
       const startPi = paragraphs.findIndex((p) => p.items[0].index === insertAt);
       const prevPi = startPi >= 0 ? startPi - 1 : paragraphs.length - 1;
-      if (prevPi >= 0 && paragraphs[prevPi].segmentId === recSeg) liveSlot = { para: prevPi, before: null };
+      if (prevPi >= 0 && paragraphs[prevPi].segmentId === recSeg && paragraphs[prevPi].sourceId === recSrc) liveSlot = { para: prevPi, before: null };
       else if (startPi >= 0) liveSlot = { para: startPi, before: insertAt };
       else liveSlot = "tail";
     }
@@ -1041,7 +1047,15 @@ export function VoicePane({ project, visible, settings, sttOk, onShow, onPatchTa
       <div key={pi} className="vf-para">
         {p.title && (
           <div className="vf-head">
-            <button className="vf-title ellipsis" onClick={() => p.segmentId && scrollToSegment(p.segmentId)} title="Soldaki bölüme git">
+            <button
+              className="vf-title ellipsis"
+              onClick={() => {
+                if (!p.segmentId) return;
+                if (p.sourceId && p.sourceId !== project.activeSourceId) onSelectSource?.(p.sourceId);
+                scrollToSegment(p.segmentId);
+              }}
+              title="Soldaki bölüme git"
+            >
               {renderHighlightedText(p.title, searchHits.byKey.get(`pt:${pi}`), activeHit)}
             </button>
           </div>

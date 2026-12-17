@@ -20,7 +20,7 @@ import { exportDoc, type CopyMode } from "./lib/copyExport";
 import { fontCss } from "./lib/fonts";
 import { migrateStages } from "./lib/settingsDefaults";
 import { DEFAULT_INSIGHT_PROMPT, DEFAULT_SYSTEM_PROMPT, isLegacyInsightPrompt, isLegacySystemPrompt } from "./lib/prompts";
-import { activeSource, isMixedSource, makeMixedSource, makeSource, patchSource, removeSource, resolveMarkSourceId, sourceLabel, subtitleLang } from "./lib/sources";
+import { activeSource, isDerivedSource, isMixedSource, makeMixedSource, makeSource, patchSource, removeSource, resolveMarkSourceId, sourceLabel, subtitleLang } from "./lib/sources";
 import { exportTimed } from "./lib/timed";
 import { refreshWhisper, subscribeWhisper, sttReady, whisperStatus } from "./lib/stt";
 import { keysClaimed } from "./lib/keyScope";
@@ -478,17 +478,22 @@ export default function App() {
     if (!source || !videoSource) return [];
     if (!isMixedSource(source)) return source.segments;
     if (videoSource.segments.length) return videoSource.segments;
-    // Bireysel sekme ayrıca işlenmediyse birleşik scriptteki bu videoya ait cümle işaretlerini geçir.
-    return source.segments.map((seg) => ({
-      ...seg,
-      marks: seg.marks?.filter((m) => resolveMarkSourceId(source, m) === videoSource.id),
-    }));
+    // Bireysel sekme ayrıca işlenmediyse tüm işaretleri koruyarak geçir (diğer video cümleleri sınır işareti olarak gerekir).
+    return source.segments;
   }, [source, videoSource]);
 
-  const videoMarks = useMemo(
-    () => [...new Set(videoSegments.flatMap((s) => (s.marks ?? []).map((m) => m.t)))].sort((a, b) => a - b),
-    [videoSegments],
-  );
+  const videoSourceFilterId =
+    source && videoSource && isMixedSource(source) && !videoSource.segments.length ? videoSource.id : undefined;
+
+  const videoMarks = useMemo(() => {
+    if (!source || !videoSource) return [];
+    const list = videoSegments.flatMap((s) =>
+      (s.marks ?? [])
+        .filter((m) => !videoSourceFilterId || resolveMarkSourceId(source, m) === videoSourceFilterId)
+        .map((m) => m.t),
+    );
+    return [...new Set(list)].sort((a, b) => a - b);
+  }, [source, videoSource, videoSegments, videoSourceFilterId]);
   const effectiveSegments = useMemo(() => {
     if (!source) return [];
     return pipe.proc.sourceId === source.id && pipe.proc.live ? pipe.proc.live : source.segments;
@@ -506,8 +511,30 @@ export default function App() {
     return list.length ? list : undefined;
   }, [project, source]);
 
+  const chatRawSources = useMemo(() => {
+    if (!project || !source || !isMixedSource(source)) return undefined;
+    const list = (source.mixedFrom ?? [])
+      .map((ref) => {
+        const s = project.sources.find((x) => x.id === ref.sourceId);
+        if (!s || !s.transcriptRaw.trim()) return null;
+        return {
+          tag: ref.tag,
+          title: s.title.trim() || sourceLabel(s, project.sources.indexOf(s)),
+          transcript: s.transcriptRaw,
+        };
+      })
+      .filter((x): x is { tag: string; title: string; transcript: string } => !!x);
+    return list.length ? list : undefined;
+  }, [project, source]);
+
+  const chatTitle = useMemo(() => {
+    if (!project || !source) return "";
+    if (isMixedSource(source) || isDerivedSource(source)) return project.title.trim() || source.title.trim();
+    return source.title.trim() || project.title.trim();
+  }, [project, source]);
+
   const hasVideoPane = !!videoSource && !!videoIdOf(videoSource.url);
-  const showCenterChat = chatOpen && !!source && effectiveSegments.length > 0;
+  const showCenterChat = chatOpen && !!source && (effectiveSegments.length > 0 || !!source.transcriptRaw.trim());
   const hasCenterPane = hasVideoPane || showCenterChat;
   const { splitRef, L, M, startDrag } = useSplitLayout(settings, patchSettings, hasCenterPane);
 
@@ -760,6 +787,8 @@ export default function App() {
               onExplainInChat={explainInChat}
               onReprocess={pipe.reprocess}
               onCustomRun={pipe.customRun}
+              onCustomPrompt={pipe.runCustomPrompt}
+              onSavedPrompts={(savedPrompts) => patchSettings({ savedPrompts })}
               onClarify={pipe.clarify}
               onEditText={pipe.editText}
               onCancel={pipe.cancel}
@@ -799,6 +828,7 @@ export default function App() {
                       transcriptRaw={videoSource.transcriptRaw}
                       origLang={subtitleLang(videoSource)}
                       segments={videoSegments}
+                      videoSourceId={videoSourceFilterId}
                       chaptersTr={videoSource.chaptersTr}
                       onChaptersTr={(v) => mutate((p) => patchSource(p, videoSource.id, (x) => ({ ...x, chaptersTr: v })))}
                       settings={settings}
@@ -826,12 +856,14 @@ export default function App() {
                       <ChatPanel
                         key={source.id}
                         sourceId={source.id}
-                        title={source.title.trim() || project.title}
+                        title={chatTitle}
                         segments={effectiveSegments}
                         messages={source.chat ?? []}
                         settings={settings}
                         models={modelChoices(settings, models)}
                         sourceLegend={chatSourceLegend}
+                        rawSources={chatRawSources}
+                        rawTranscript={!effectiveSegments.length ? source.transcriptRaw : undefined}
                         explainRequest={chatExplainReq}
                         onConsumeExplain={consumeExplain}
                         focusTick={chatFocusTick}
@@ -860,6 +892,7 @@ export default function App() {
               settings={settings}
               sttOk={sttOk}
               onOpenSettings={() => setShowSettings(true)}
+              onSelectSource={onSelectSource}
               onDoc={onDoc}
               onTimed={onTimed}
               onPatchTimed={patchTimed}

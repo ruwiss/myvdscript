@@ -282,3 +282,80 @@ BÖLÜMLER:
     expect(err.resume.outline).toBe("");
   });
 });
+
+describe("işleme hattı: özel istemler ve göreve özel modeller", () => {
+  it("customRaw: varsayılan sistem istemi yerine kullanıcı istemini ve customPrompt modelini kullanır", async () => {
+    const calls: { model: string; system: string; user: string }[] = [];
+    const customSettings: Settings = {
+      ...settings,
+      model: "main-model",
+      taskModels: { customPrompt: "prompt-model", clarify: "clarify-model" },
+      chunkChars: 500,
+    };
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { model: string; system: string; user: string }) => {
+        calls.push(o);
+        return ok("### [KONU: Özet]\n\n[00:02] Özel çıktı.");
+      }) as PipelineDeps["chat"],
+    };
+    const segs = await processTranscript("[00:02] Ham metin.", customSettings, noop, noop, {
+      deps,
+      kind: "customRaw",
+      customPrompt: "Sadece 3 maddede özetle.",
+    }).promise;
+    expect(calls).toHaveLength(1);
+    expect(calls[0].model).toBe("prompt-model");
+    expect(calls[0].system).toContain("Sadece 3 maddede özetle.");
+    expect(calls[0].system).not.toContain("KELİMESİ KELİMESİNE ÇEVİRİ YAPMA");
+    expect(segs[0].title).toBe("Özet");
+    expect(segs[0].marks?.[0].t).toBe(2);
+  });
+
+  it("customProcessed: işlenmiş metin üzerinde çalışır ve çoklu video kaynak işaretlerini korur", async () => {
+    const calls: { model: string; system: string; user: string }[] = [];
+    const customSettings: Settings = {
+      ...settings,
+      model: "main-model",
+      taskModels: { customPrompt: "edit-model" },
+      chunkChars: 500,
+    };
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { model: string; system: string; user: string }) => {
+        calls.push(o);
+        return ok("### [KONU: Yeni]\n\n[V1 00:04] Düzenlendi. [V2 00:11] İkinci.");
+      }) as PipelineDeps["chat"],
+    };
+    const segs = await processTranscript("### [KONU: Eski]\n\n[V1 00:04] Bir. [V2 00:11] İki.", customSettings, noop, noop, {
+      deps,
+      kind: "customProcessed",
+      customPrompt: "Daha vurucu hale getir.",
+      multi: true,
+      sourceMap: { V1: "id-1", V2: "id-2" },
+    }).promise;
+    expect(calls[0].model).toBe("edit-model");
+    expect(calls[0].system).toContain("Daha vurucu hale getir.");
+    expect(calls[0].user).toContain("Mevcut işlenmiş metin");
+    expect(segs[0].marks).toEqual([
+      { para: 0, start: 0, t: 4, sourceTag: "V1", sourceId: "id-1" },
+      { para: 0, start: 12, t: 11, sourceTag: "V2", sourceId: "id-2" },
+    ]);
+  });
+
+  it("clarify görevi taskModels.clarify modelini kullanır", async () => {
+    const modelsUsed: string[] = [];
+    const customSettings: Settings = {
+      ...settings,
+      model: "main-model",
+      taskModels: { clarify: "clarify-fast" },
+      chunkChars: 500,
+    };
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { model: string }) => {
+        modelsUsed.push(o.model);
+        return ok("### [KONU: A]\n\nSade.");
+      }) as PipelineDeps["chat"],
+    };
+    await processTranscript("### [KONU: A]\n\nKarmaşık.", customSettings, noop, noop, { deps, kind: "clarify" }).promise;
+    expect(modelsUsed).toEqual(["clarify-fast"]);
+  });
+});

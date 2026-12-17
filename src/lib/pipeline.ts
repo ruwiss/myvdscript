@@ -3,9 +3,13 @@ import { buildStyleSystemPrompt } from "./styleReferences";
 import {
   buildChunkMessage,
   buildClarifyMessage,
+  buildCustomProcessedMessage,
+  buildCustomProcessedSystemPrompt,
+  buildCustomRawSystemPrompt,
   buildMultiDraftMessage,
   buildMultiOutlineMessage,
   CLARIFY_SYSTEM_PROMPT,
+  hasTimedMarks,
   MULTI_OUTLINE_SYSTEM_PROMPT,
   MULTI_SYNTHESIS_SYSTEM_PROMPT,
   parseOutlineSections,
@@ -14,7 +18,7 @@ import {
   type OutlineSection,
 } from "./prompts";
 import { chunkByHeadings, chunkText, parseSegments } from "./segmentParser";
-import { mainModel } from "./ai";
+import { modelForTask } from "./ai";
 import type { Segment, Settings } from "./types";
 
 export interface Progress {
@@ -32,16 +36,23 @@ export interface ResumeState {
   acc: string;
   /** Sıradaki (başarısız olan) parçanın indeksi. */
   next: number;
-  /** İşlem türü: altyazıdan metin üretme (varsayılan) ya da işlenmiş metni daha anlaşılır hale getirme. */
+  /** İşlem türü: altyazıdan metin üretme, anlaşılır hale getirme veya özel istem (ham / işlenmiş). */
   kind?: ProcessKind;
+  /** Özel istem modlarında (`customRaw` / `customProcessed`) kullanıcının girdiği istem metni. */
+  customPrompt?: string;
   /** Çoklu video kaynak etiket eşlemesi (`{ V1: sourceId }`); anlaşılır kopyada işaretleri korur. */
   sourceMap?: Record<string, string>;
   /** Çoklu video birleşik metni üzerinde mi çalışılıyor? */
   multi?: boolean;
 }
 
-/** "clarify": girdi, `### [KONU: …]` biçimli işlenmiş metindir; bölüm sınırlarından parçalanır. */
-export type ProcessKind = "transcript" | "clarify";
+/**
+ * - "transcript": ham altyazı + varsayılan sistem istemi
+ * - "clarify": `### [KONU: …]` biçimli işlenmiş metin + anlaşılırlık istemi
+ * - "customRaw": ham altyazı + kullanıcının özel istemi (sistem istemi yerine)
+ * - "customProcessed": mevcut işlenmiş metin + kullanıcının özel istemi
+ */
+export type ProcessKind = "transcript" | "clarify" | "customRaw" | "customProcessed";
 
 /** İşlem hata/iptal ile bittiğinde fırlatılır; kısmi sonuç ve devam durumu taşır. */
 export class PipelineError extends Error {
@@ -89,6 +100,7 @@ export function processTranscript(
     resume?: ResumeState;
     deps?: Partial<PipelineDeps>;
     kind?: ProcessKind;
+    customPrompt?: string;
     sourceMap?: Record<string, string>;
     multi?: boolean;
   } = {},
@@ -96,16 +108,45 @@ export function processTranscript(
   const deps: PipelineDeps = { ...realDeps, ...opts.deps };
   const state: ResumeState = opts.resume
     ? { ...opts.resume }
-    : { transcript, settings: s, acc: "", next: 0, kind: opts.kind, sourceMap: opts.sourceMap, multi: opts.multi };
+    : {
+        transcript,
+        settings: s,
+        acc: "",
+        next: 0,
+        kind: opts.kind,
+        customPrompt: opts.customPrompt,
+        sourceMap: opts.sourceMap,
+        multi: opts.multi,
+      };
   let current: StreamHandle | null = null;
   let cancelled = false;
   let wake: (() => void) | null = null;
 
   const promise = (async () => {
     const cfg = state.settings;
-    const clarify = state.kind === "clarify";
-    const system = clarify ? CLARIFY_SYSTEM_PROMPT : buildStyleSystemPrompt(cfg.systemPrompt, cfg.styleReferences, cfg.styleEnabled);
-    const chunks = clarify ? chunkByHeadings(state.transcript, cfg.chunkChars) : chunkText(state.transcript, cfg.chunkChars);
+    const kind: ProcessKind = state.kind ?? "transcript";
+    const clarify = kind === "clarify";
+    const customRaw = kind === "customRaw";
+    const customProcessed = kind === "customProcessed";
+    const task = clarify ? "clarify" : customRaw || customProcessed ? "customPrompt" : "transcript";
+    const system = clarify
+      ? CLARIFY_SYSTEM_PROMPT
+      : customRaw
+        ? buildCustomRawSystemPrompt(state.customPrompt ?? "", {
+            timed: hasTimedMarks(state.transcript),
+            multi: !!state.multi,
+          })
+        : customProcessed
+          ? buildCustomProcessedSystemPrompt(state.customPrompt ?? "", { multi: !!state.multi })
+          : buildStyleSystemPrompt(cfg.systemPrompt, cfg.styleReferences, cfg.styleEnabled);
+    // Çoklu video ham özel istemde tüm kaynaklar tek blok halinde verilmiştir; parçalara bölünmez.
+    const chunks = clarify
+      ? chunkByHeadings(state.transcript, cfg.chunkChars)
+      : customProcessed
+        ? chunkByHeadings(state.transcript, Math.max(cfg.chunkChars, 32_000))
+        : customRaw && state.multi
+          ? [state.transcript]
+          : chunkText(state.transcript, cfg.chunkChars);
     onProgress({ done: state.next, total: chunks.length });
     if (state.acc) onSegments(parseSegments(state.acc, state.sourceMap));
     try {
@@ -117,13 +158,18 @@ export function processTranscript(
         for (let attempt = 0; ; attempt++) {
           if (cancelled) throw new Error(CANCEL_MSG);
           try {
+            const user = clarify
+              ? buildClarifyMessage(chunks[i], i, chunks.length, !!state.multi)
+              : customProcessed
+                ? buildCustomProcessedMessage(chunks[i], i, chunks.length, !!state.multi)
+                : customRaw && state.multi
+                  ? chunks[i]
+                  : buildChunkMessage(chunks[i], prevTitle, i, chunks.length);
             current = deps.chat({
               ai: cfg,
-              model: mainModel(cfg),
+              model: modelForTask(cfg, task),
               system,
-              user: clarify
-                ? buildClarifyMessage(chunks[i], i, chunks.length, !!state.multi)
-                : buildChunkMessage(chunks[i], prevTitle, i, chunks.length),
+              user,
               temperature: cfg.temperature,
               onText: (full) => onSegments(parseSegments(base + full, state.sourceMap)),
             });
@@ -266,7 +312,7 @@ export function processMultiVideo(
       try {
         current = deps.chat({
           ai: cfg,
-          model: mainModel(cfg),
+          model: modelForTask(cfg, "transcript"),
           system: req.system,
           user: req.user,
           temperature: cfg.temperature,

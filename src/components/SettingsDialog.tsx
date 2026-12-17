@@ -1,13 +1,29 @@
 import { StyleReferencesEditor } from "./StyleReferencesEditor";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, CancelledError, onWhisperDownload, streamChat, type StreamHandle, type WhisperProgress } from "../lib/api";
-import { activeCli, aiReady as aiConfigured, CLI_OUTPUTS, CLI_PRESETS, IS_WINDOWS, mainModel, newCliProfile, SHELL_LABELS, type CliPreset } from "../lib/ai";
+import {
+  activeCli,
+  AI_TASK_DEFS,
+  AI_TASK_GROUPS,
+  aiReady as aiConfigured,
+  CLI_OUTPUTS,
+  CLI_PRESETS,
+  customTaskModelCount,
+  explicitTaskModel,
+  IS_WINDOWS,
+  mainModel,
+  modelChoices,
+  newCliProfile,
+  SHELL_LABELS,
+  type CliPreset,
+  type SubAiTask,
+} from "../lib/ai";
 import { modelInstalled, refreshWhisper, subscribeWhisper, whisperStatus, WHISPER_MODELS } from "../lib/stt";
 import { levelMeter, listMics, openMic } from "../lib/voiceAudio";
 import { FONT_OPTIONS, fontCss } from "../lib/fonts";
 import { DEFAULT_SETTINGS, DEFAULT_STAGES, DEFAULT_VOICE_KEYS, voiceKeys } from "../lib/settingsDefaults";
 import { comboFromEvent, prettyCombo } from "../lib/keys";
-import type { AiProvider, CliOutput, CliProfile, Settings, StageDef, StatsSource, SttEngine, VoiceKeyAction } from "../lib/types";
+import type { AiProvider, CliOutput, CliProfile, SavedPrompt, SavedPromptTarget, Settings, StageDef, StatsSource, SttEngine, TaskModels, VoiceKeyAction } from "../lib/types";
 
 interface Props {
   settings: Settings;
@@ -24,12 +40,13 @@ interface Props {
   onClose: () => void;
 }
 
-type Section = "ai" | "speech" | "youtube" | "voice" | "home" | "prompts" | "look";
+type Section = "ai" | "models" | "speech" | "youtube" | "voice" | "home" | "prompts" | "look";
 type Msg = { text: string; err?: boolean } | null;
 
 // ---- İkonlar (tek renk, çizgi) ----
 const PATHS: Record<string, string> = {
   ai: "M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z",
+  models: "M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M11 16v4",
   speech: "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
   youtube: "M4 6h16v12H4zM10 9l5 3-5 3z",
   voice: "M3 12h2M7 8v8M11 5v14M15 9v6M19 7v10M21 12h0",
@@ -58,12 +75,13 @@ function Ico({ n, size = 16 }: { n: keyof typeof PATHS; size?: number }) {
 }
 
 const SECTIONS: { id: Section; label: string; hint: string; keywords: string }[] = [
-  { id: "ai", label: "Yapay zekâ", hint: "Bağlantı ve modeller", keywords: "api adres anahtar key model sıcaklık temperature parça chunk openai openrouter deepseek ollama sağlayıcı bağlantı cli abonelik claude code codex opencode gemini komut terminal" },
+  { id: "ai", label: "Yapay zekâ", hint: "Bağlantı ve sağlayıcı", keywords: "api adres anahtar key sıcaklık temperature parça chunk openai openrouter deepseek ollama sağlayıcı bağlantı cli abonelik claude code codex opencode gemini komut terminal" },
+  { id: "models", label: "Modeller", hint: "İşleme göre model seçimi", keywords: "model modeller özetleme anlaşılır okunuş telaffuz düzeltme inceleme sohbet açıklama bölüm özel istem görev hızlı ucuz" },
   { id: "speech", label: "Yazıya çevirme", hint: "Motor ve konuşma dili", keywords: "groq whisper yerel local model ses stt" },
   { id: "youtube", label: "YouTube", hint: "Oturum ve video istatistikleri", keywords: "altyazı çerez cookie firefox 403 429 izlenme yt-dlp api anahtar" },
   { id: "voice", label: "Ses kaydı", hint: "Mikrofon, dil, parçalar", keywords: "ses kayıt mikrofon kayıt parça dil gürültü yankı kazanç geri sayım boşluk seslendirme voice" },
   { id: "home", label: "Ana sayfa", hint: "Pano ve proje aşamaları", keywords: "ana sayfa aşama kontrol listesi pano kart otomatik" },
-  { id: "prompts", label: "İstemler", hint: "Yazım stili ve AI talimatları", keywords: "istem prompt talimat sistem açıklama insight stil script dosya örnek txt md" },
+  { id: "prompts", label: "İstemler", hint: "Yazım stili, kayıtlı ve sistem istemleri", keywords: "istem prompt kayıtlı özel talimat sistem açıklama insight stil script dosya örnek txt md" },
   { id: "look", label: "Görünüm", hint: "Yazı tipi ve düzen", keywords: "yazı tipi font boyut satır aralığı genişlik oran renk segment görünüm" },
 ];
 
@@ -617,7 +635,7 @@ function ModelListInput({ value, onChange }: { value: string[]; onChange: (v: st
 type CliTest = { busy: boolean; text?: string; err?: string; ms?: number };
 
 /** Bilgisayardaki CLI araçlarıyla (abonelik) yapay zekâ: komut tanımları, kabuk, çıktı biçimi ve deneme. */
-function CliSettings({ s, onChange }: { s: Settings; onChange: (patch: Partial<Settings>) => void }) {
+function CliSettings({ s, onChange, onOpenModels }: { s: Settings; onChange: (patch: Partial<Settings>) => void; onOpenModels: () => void }) {
   const [found, setFound] = useState<string[] | null>(null);
   const [test, setTest] = useState<CliTest | null>(null);
   const testRef = useRef<StreamHandle | null>(null);
@@ -799,14 +817,20 @@ function CliSettings({ s, onChange }: { s: Settings; onChange: (patch: Partial<S
               ))}
             </select>
           </Row>
-          <Row label="Metin işleme modeli" desc="Boş bırakırsan aracın kendi varsayılan modeli kullanılır." wide>
+          <Row label="Varsayılan model" desc="Boş bırakırsan aracın kendi varsayılan modeli kullanılır." wide>
             <ModelPicker value={cur.model} models={cur.models} onChange={(v) => patch({ model: v.trim() })} placeholder="(aracın varsayılan modeli)" />
-          </Row>
-          <Row label="Açıklama ve sohbet modeli" desc="Boşsa metin işleme modeli kullanılır." wide>
-            <ModelPicker value={cur.insightModel} models={cur.models} onChange={(v) => patch({ insightModel: v.trim() })} placeholder="(metin işleme modeliyle aynı)" />
           </Row>
           <Row label="Model listesi" desc="Seçicilerde önerilecek modeller; virgülle ayır." wide>
             <ModelListInput value={cur.models} onChange={(models) => patch({ models })} />
+          </Row>
+          <Row
+            label="İşleme göre ayrı modeller"
+            desc="Okunuş belirleme, düzeltme, anlaşılır metin ve sohbet için farklı modeller seçebilirsin."
+            aside={customTaskModelCount(s) > 0 ? <span className="s-pill ok">{customTaskModelCount(s)} özel</span> : undefined}
+          >
+            <button className="btn small" onClick={onOpenModels}>
+              Modelleri ayarla →
+            </button>
           </Row>
           <div className="s-cli-foot">
             <span className="muted">
@@ -820,6 +844,295 @@ function CliSettings({ s, onChange }: { s: Settings; onChange: (patch: Partial<S
         </Card>
       )}
     </>
+  );
+}
+
+const HELPER_TASKS: SubAiTask[] = ["pronunciation", "entities", "wordCheck", "clarityReview", "chat", "chapters"];
+
+/** İşlem türüne göre ayrı yapay zekâ modeli seçimi (API ve CLI profilleri için ortak). */
+function TaskModelsSettings({
+  s,
+  apiModels,
+  onChange,
+  onGoConnection,
+}: {
+  s: Settings;
+  apiModels: string[];
+  onChange: (patch: Partial<Settings>) => void;
+  onGoConnection: () => void;
+}) {
+  const [bulkModel, setBulkModel] = useState("");
+  const cliMode = s.aiProvider === "cli";
+  const cli = activeCli(s);
+  const choices = modelChoices(s, apiModels);
+  const defModel = mainModel(s);
+  const customCount = customTaskModelCount(s);
+
+  const patchCli = (p: Partial<CliProfile>) => {
+    if (!cli) return;
+    onChange({ cliProfiles: s.cliProfiles.map((x) => (x.id === cli.id ? { ...x, ...p } : x)) });
+  };
+
+  /** Eski `insightModel` değerini görev haritasına dökerek her görevin birbirinden bağımsız değişmesini sağlar. */
+  const materializedMap = (): TaskModels => {
+    const out: TaskModels = {};
+    for (const d of AI_TASK_DEFS) {
+      const v = explicitTaskModel(s, d.id);
+      if (v) out[d.id] = v;
+    }
+    return out;
+  };
+
+  const setDefaultModel = (v: string) => {
+    const trimmed = v.trim();
+    if (cliMode) patchCli({ model: trimmed });
+    else onChange({ model: trimmed });
+  };
+
+  const setTaskModel = (task: SubAiTask, value: string) => {
+    const next = materializedMap();
+    const trimmed = value.trim();
+    if (trimmed) next[task] = trimmed;
+    else delete next[task];
+    if (cliMode) patchCli({ taskModels: next, insightModel: "" });
+    else onChange({ taskModels: next, insightModel: "" });
+  };
+
+  const resetAllTasks = () => {
+    if (cliMode) patchCli({ taskModels: {}, insightModel: "" });
+    else onChange({ taskModels: {}, insightModel: "" });
+  };
+
+  const applyToHelpers = () => {
+    const trimmed = bulkModel.trim();
+    if (!trimmed) return;
+    const next = materializedMap();
+    for (const t of HELPER_TASKS) next[t] = trimmed;
+    if (cliMode) patchCli({ taskModels: next, insightModel: "" });
+    else onChange({ taskModels: next, insightModel: "" });
+  };
+
+  if (cliMode && !cli) {
+    return (
+      <Card title="CLI komutu tanımlanmadı" hint="CLI kipinde işlem modellerini ayarlamak için önce Yapay zekâ bölümünden bir CLI komutu ekleyin.">
+        <Row label="Bağlantı ayarları">
+          <button className="btn primary small" onClick={onGoConnection}>
+            Yapay zekâ bölümüne git →
+          </button>
+        </Row>
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <div className={"s-hero " + (aiConfigured(s) ? "ok" : "warn")}>
+        <div className="s-hero-dot" />
+        <div className="s-hero-text">
+          <div className="s-hero-title">
+            {cliMode ? `${cli!.name} modelleri` : "Göreve özel yapay zekâ modelleri"}
+          </div>
+          <div className="s-hero-sub">
+            Varsayılan: {defModel || (cliMode ? "aracın varsayılanı" : "seçilmedi")}
+            {" · "}
+            {customCount > 0 ? `${customCount} görevde özel model etkin` : "Tüm görevler varsayılan modeli kullanıyor"}
+          </div>
+        </div>
+        {customCount > 0 && (
+          <button className="btn small" onClick={resetAllTasks} title="Tüm görevleri varsayılan ana modele döndür">
+            <Ico n="reset" size={12} /> Tümünü sıfırla
+          </button>
+        )}
+      </div>
+
+      {cliMode && s.cliProfiles.length > 1 && (
+        <Card title="Aktif CLI profili" hint="Her CLI profili kendi model seçimlerini ayrı saklar.">
+          <Row label="Profil">
+            <select className="input" value={cli!.id} onChange={(e) => onChange({ cliProfileId: e.target.value })}>
+              {s.cliProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name || "Adsız komut"}
+                </option>
+              ))}
+            </select>
+          </Row>
+        </Card>
+      )}
+
+      <Card
+        title="Varsayılan (ana) model"
+        hint="Altyazı özetleme, çoklu video birleştirme ve aşağıda ayrı model seçilmeyen tüm görevlerde bu model kullanılır."
+      >
+        <Row label="Ana metin işleme modeli" wide>
+          <ModelPicker
+            value={defModel}
+            models={choices}
+            onChange={setDefaultModel}
+            placeholder={cliMode ? "(aracın varsayılan modeli)" : undefined}
+          />
+        </Row>
+        <Row
+          label="Yardımcı işlere hızlı model ata"
+          desc="Okunuş, terim renklendirme, yanlış düzeltme, anlaşılırlık incelemesi, sohbet ve bölüm çevirisine tek tıkla daha hızlı/ekonomik bir model atar."
+          wide
+        >
+          <div className="s-bulk-row">
+            <ModelPicker value={bulkModel} models={choices} onChange={setBulkModel} placeholder="Hızlı model seç veya yaz…" />
+            <button className="btn small" disabled={!bulkModel.trim()} onClick={applyToHelpers}>
+              Yardımcı işlere uygula
+            </button>
+          </div>
+        </Row>
+      </Card>
+
+      {AI_TASK_GROUPS.map((group) => {
+        const items = AI_TASK_DEFS.filter((d) => d.group === group.id);
+        return (
+          <Card key={group.id} title={group.title} hint={group.hint}>
+            {items.map((task) => {
+              const val = explicitTaskModel(s, task.id);
+              const isCustom = !!val;
+              return (
+                <Row
+                  key={task.id}
+                  label={task.label}
+                  desc={task.desc}
+                  aside={
+                    <span className="s-row-aside">
+                      {isCustom ? (
+                        <>
+                          <button
+                            className="s-reset"
+                            onClick={() => setTaskModel(task.id, "")}
+                            title="Varsayılan ana modele dön"
+                            aria-label={`${task.label} için varsayılana dön`}
+                          >
+                            <Ico n="reset" size={12} />
+                          </button>
+                          <span className="s-pill ok">Özel</span>
+                        </>
+                      ) : (
+                        <span className="s-pill neutral">Varsayılan</span>
+                      )}
+                    </span>
+                  }
+                  wide
+                >
+                  <ModelPicker
+                    value={val}
+                    models={choices}
+                    onChange={(v) => setTaskModel(task.id, v)}
+                    placeholder={`Varsayılan (${defModel || (cliMode ? "aracın varsayılanı" : "seçilmedi")})`}
+                  />
+                </Row>
+              );
+            })}
+          </Card>
+        );
+      })}
+    </>
+  );
+}
+
+/** Ayarlar → İstemler içinde kayıtlı özel istemleri yönetmek için düzenleyici. */
+function SavedPromptsSettings({ items, onChange }: { items: SavedPrompt[]; onChange: (list: SavedPrompt[]) => void }) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [target, setTarget] = useState<SavedPromptTarget>("raw");
+
+  const startEdit = (item: SavedPrompt) => {
+    setEditingId(item.id);
+    setName(item.name);
+    setPrompt(item.prompt);
+    setTarget(item.target);
+  };
+
+  const resetForm = () => {
+    setEditingId(null);
+    setName("");
+    setPrompt("");
+    setTarget("raw");
+  };
+
+  const save = () => {
+    const cleanPrompt = prompt.trim();
+    if (!cleanPrompt) return;
+    const cleanName = name.trim() || cleanPrompt.split(/\r?\n/)[0].slice(0, 32).trim() || "Özel istem";
+    if (editingId) {
+      onChange(items.map((x) => (x.id === editingId ? { ...x, name: cleanName, prompt: cleanPrompt, target } : x)));
+    } else {
+      onChange([{ id: crypto.randomUUID(), name: cleanName, prompt: cleanPrompt, target, createdAt: Date.now() }, ...items]);
+    }
+    resetForm();
+  };
+
+  return (
+    <div className="s-saved-prompts">
+      {items.length > 0 && (
+        <div className="s-sp-list">
+          {items.map((item) => (
+            <div key={item.id} className={"s-sp-row" + (editingId === item.id ? " on" : "")}>
+              <div className="s-sp-info">
+                <div className="s-sp-head">
+                  <span className="s-sp-name">{item.name}</span>
+                  <span className={"cp-badge " + item.target}>{item.target === "raw" ? "Ham transkript" : "İşlenmiş metin"}</span>
+                </div>
+                <div className="s-sp-preview muted">{item.prompt}</div>
+              </div>
+              <div className="s-sp-actions">
+                <button className="btn small ghost" onClick={() => startEdit(item)}>Düzenle</button>
+                <button
+                  className="btn small ghost danger"
+                  onClick={() => {
+                    onChange(items.filter((x) => x.id !== item.id));
+                    if (editingId === item.id) resetForm();
+                  }}
+                >
+                  Sil
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="s-sp-form">
+        <div className="s-sp-form-top">
+          <input
+            className="input"
+            placeholder="İstem adı (ör. Kısa Özet)"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <Segmented<SavedPromptTarget>
+            value={target}
+            options={[
+              { v: "raw", label: "Ham transkript" },
+              { v: "processed", label: "İşlenmiş metin" },
+            ]}
+            onChange={setTarget}
+          />
+        </div>
+        <textarea
+          className="input mono"
+          rows={4}
+          placeholder="Kayıtlı istem metnini yazın…"
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+        />
+        <div className="s-sp-form-foot">
+          {editingId && (
+            <button className="btn small ghost" onClick={resetForm}>
+              Vazgeç
+            </button>
+          )}
+          <span className="spacer" />
+          <button className="btn small primary" disabled={!prompt.trim()} onClick={save}>
+            {editingId ? "İstemi güncelle" : "＋ İstem kaydet"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -980,24 +1293,27 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
 
   const cliMode = s.aiProvider === "cli";
   const aiReady = cliMode ? aiConfigured(s) : hasKey && !!s.model;
+  const customModels = customTaskModelCount(s);
   const whisper = useSyncExternalStore(subscribeWhisper, whisperStatus);
   const speechReady = s.sttEngine === "local" ? !!whisper && modelInstalled(s.whisperModel) : hasGroqKey;
   const navState: Record<Section, "ok" | "warn" | null> = {
     ai: aiReady ? "ok" : "warn",
+    models: customModels > 0 ? "ok" : !aiConfigured(s) ? "warn" : null,
     speech: speechReady ? "ok" : s.sttEngine === "local" ? "warn" : null,
     voice: null,
     home: null,
     youtube: s.statsSource === "api" && !hasYoutubeKey ? "warn" : null,
-    prompts: s.systemPrompt !== DEFAULT_SETTINGS.systemPrompt || s.insightPrompt !== DEFAULT_SETTINGS.insightPrompt ? "warn" : null,
+    prompts: s.systemPrompt !== DEFAULT_SETTINGS.systemPrompt || s.insightPrompt !== DEFAULT_SETTINGS.insightPrompt || (s.savedPrompts?.length ?? 0) > 0 ? "warn" : null,
     look: null,
   };
   const navTitle: Record<Section, string> = {
     ai: aiReady ? "Hazır" : cliMode ? "CLI komutu tanımlanmadı" : !hasKey ? "API anahtarı girilmedi" : "Model seçilmedi",
+    models: customModels > 0 ? `${customModels} görevde özel model` : !aiConfigured(s) ? "Varsayılan model seçilmedi" : "",
     speech: s.sttEngine === "local" ? (speechReady ? "Yerel Whisper hazır" : "Yerel model indirilmedi") : hasGroqKey ? "Groq anahtarı kayıtlı" : "Groq anahtarı yok",
     voice: "",
     home: "",
     youtube: s.statsSource === "api" && !hasYoutubeKey ? "API modu için YouTube anahtarı gerekli" : "",
-    prompts: navState.prompts ? "Özelleştirilmiş istem var" : "",
+    prompts: navState.prompts ? "Özelleştirilmiş veya kayıtlı istem var" : "",
     look: "",
   };
 
@@ -1018,7 +1334,7 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
           </span>
         </div>
         {cliMode ? (
-          <CliSettings s={s} onChange={onChange} />
+          <CliSettings s={s} onChange={onChange} onOpenModels={() => go("models")} />
         ) : (
           <>
             <div className={"s-hero " + (aiReady ? "ok" : "warn")}>
@@ -1060,12 +1376,18 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
               </Row>
             </Card>
 
-            <Card title="Modeller">
-              <Row label="Metin işleme" desc="Altyazıyı Türkçe anlatıma çeviren model." wide>
+            <Card title="Varsayılan model" hint="Özetleme, okunuş belirleme, düzeltme ve sohbet için ayrı modeller seçmek istersen Modeller bölümünü kullan.">
+              <Row label="Ana model" desc="Altyazıyı işleyen ve diğer görevler için varsayılan olarak kullanılan model." wide>
                 <ModelPicker value={s.model} models={models} onChange={(v) => onChange({ model: v })} />
               </Row>
-              <Row label="Açıklama" desc="Seçili ifadeyi açıklar; boşsa metin işleme modeli kullanılır." wide>
-                <ModelPicker value={s.insightModel} models={models} onChange={(v) => onChange({ insightModel: v })} placeholder="(metin işleme modeliyle aynı)" />
+              <Row
+                label="İşleme göre ayrı modeller"
+                desc="Özetleme, okunuş belirleme, yanlış düzeltme, anlaşılırlık ve sohbet modellerini ayrı ayrı ayarla."
+                aside={customModels > 0 ? <span className="s-pill ok">{customModels} özel</span> : undefined}
+              >
+                <button className="btn small" onClick={() => go("models")}>
+                  Modelleri ayarla →
+                </button>
               </Row>
             </Card>
           </>
@@ -1076,6 +1398,14 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
           {range("chunkChars", "Parça boyutu", 2000, 20000, 500, (v) => `${v.toLocaleString("tr-TR")} karakter`, "Altyazı bu uzunlukta parçalar halinde işlenir. Büyük parça daha az istek, küçük parça daha az kesinti demektir.")}
         </Card>
       </>
+    ),
+    models: (
+      <TaskModelsSettings
+        s={s}
+        apiModels={models}
+        onChange={onChange}
+        onGoConnection={() => go("ai")}
+      />
     ),
     speech: (
       <>
@@ -1228,6 +1558,9 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
         </Card>
         <Card title="Seçim açıklaması" hint="Kaynak metinden seçilen ifadeyi açıklayan talimat.">
           {promptBox("insightPrompt", 6)}
+        </Card>
+        <Card title="Kayıtlı özel istemler" hint="Sol paneldeki “Yeniden işle” menüsünden tek tıkla yeni sekmede çalıştırılabilen istemler.">
+          <SavedPromptsSettings items={s.savedPrompts ?? []} onChange={(savedPrompts) => onChange({ savedPrompts })} />
         </Card>
       </>
     ),

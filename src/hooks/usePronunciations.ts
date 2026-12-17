@@ -69,7 +69,7 @@ export function usePronunciations({
     if (runRef.current) return;
     const ed = editorRef.current;
     if (!ed) return;
-    if (!aiReady(settings)) {
+    if (!aiReady(settings, "pronunciation")) {
       onToast(`Okunuş analizi için: ${aiNotReadyMsg(settings).toLocaleLowerCase("tr")}`, "error");
       onOpenSettings();
       return;

@@ -27,9 +27,14 @@ export function isMixedSource(s: Pick<Source, "mixedFrom"> | null | undefined): 
   return !!s?.mixedFrom?.length;
 }
 
-/** Çoklu birleştirme için kullanılabilecek asıl kaynaklar ("Anlaşılır" ve "Birleşik" sekmeleri hariç). */
+/** Başka bir kaynaktan türetilmiş sekme mi ("Anlaşılır" veya özel istem kopyası)? */
+export function isDerivedSource(s: Pick<Source, "clarifiedFrom" | "promptFrom"> | null | undefined): boolean {
+  return !!(s?.clarifiedFrom || s?.promptFrom);
+}
+
+/** Çoklu birleştirme için kullanılabilecek asıl kaynaklar ("Anlaşılır", özel istem ve "Birleşik" sekmeleri hariç). */
 export function rawSourcesOf(p: Pick<Project, "sources">): Source[] {
-  return p.sources.filter((s) => !s.clarifiedFrom && !s.mixedFrom?.length);
+  return p.sources.filter((s) => !isDerivedSource(s) && !s.mixedFrom?.length);
 }
 
 /** Çoklu kaynak etiket eşlemesi: { V1: sourceId1, V2: sourceId2, ... }. */
@@ -99,7 +104,7 @@ export function activeSource(p: Project): Source {
 
 /** Diskteki üst düzey `url` her zaman ilk gerçek video kaynağının bağlantısıdır (proje listesi bunu okur). */
 export function syncTopUrl(p: Project): Project {
-  const url = p.sources.find((s) => !s.mixedFrom?.length && !s.clarifiedFrom && s.url.trim())?.url ?? p.sources[0]?.url ?? "";
+  const url = p.sources.find((s) => !s.mixedFrom?.length && !isDerivedSource(s) && s.url.trim())?.url ?? p.sources[0]?.url ?? "";
   return p.url === url ? p : { ...p, url };
 }
 
@@ -116,7 +121,13 @@ export function addSource(p: Project, source: Source): Project {
 export function removeSource(p: Project, sourceId: string, now = Date.now()): Project {
   const idx = p.sources.findIndex((s) => s.id === sourceId);
   if (idx < 0) return p;
-  const rest = p.sources.filter((s) => s.id !== sourceId);
+  const rest = p.sources
+    .filter((s) => s.id !== sourceId)
+    .map((s) => {
+      if (!s.mixedFrom?.some((m) => m.sourceId === sourceId)) return s;
+      const nextMixed = s.mixedFrom.filter((m) => m.sourceId !== sourceId);
+      return { ...s, mixedFrom: nextMixed.length ? nextMixed : undefined };
+    });
   const sources = rest.length ? rest : [makeSource("", "", now)];
   const activeSourceId =
     p.activeSourceId === sourceId ? sources[Math.min(idx, sources.length - 1)].id : p.activeSourceId;

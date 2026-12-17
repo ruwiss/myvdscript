@@ -36,14 +36,46 @@ describe("sohbet bağlamı", () => {
     expect(s).toContain("## A\n\nmetin");
   });
 
-  it("çoklu video kaynak listesini sohbet sistem istemine ekler", () => {
-    const s = buildChatSystem("Birleşik", [seg("A", "metin")], [
-      { tag: "V1", title: "Birinci" },
-      { tag: "V2", title: "İkinci" },
-    ]);
+  it("çoklu video kaynak listesini, [V1/V2] işaretlerini ve ham altyazıları sohbet sistem istemine ekler", () => {
+    const segs = [
+      {
+        id: "s0",
+        title: "A",
+        text: "Birinci cümle. İkinci cümle.",
+        marks: [
+          { para: 0, start: 0, t: 5, sourceTag: "V1", sourceId: "id1" },
+          { para: 0, start: 15, t: 12, sourceTag: "V2", sourceId: "id2" },
+        ],
+      },
+    ];
+    const s = buildChatSystem(
+      "Proje Başlığı",
+      segs,
+      [
+        { tag: "V1", title: "Birinci" },
+        { tag: "V2", title: "İkinci" },
+      ],
+      {
+        rawSources: [
+          { tag: "V1", title: "Birinci", transcript: "[00:05] Ham birinci ayrıntı." },
+          { tag: "V2", title: "İkinci", transcript: "[00:12] Ham ikinci ayrıntı." },
+        ],
+      },
+    );
     expect(s).toContain("2 farklı videodan harmanlanmış");
     expect(s).toContain("- V1: Birinci");
     expect(s).toContain("- V2: İkinci");
+    expect(s).toContain("[V1 00:05] Birinci cümle.");
+    expect(s).toContain("[V2 00:12] İkinci cümle.");
+    expect(s).toContain("HAM KAYNAK ALTYAZILARI");
+    expect(s).toContain("[V1 00:05] Ham birinci ayrıntı.");
+    expect(s).toContain("[V2 00:12] Ham ikinci ayrıntı.");
+  });
+
+  it("işlenmiş bölümü olmayan ham kaynakta ham altyazıyı sohbet bağlamı olarak kullanır", () => {
+    const s = buildChatSystem("Ham Video", [], undefined, { rawTranscript: "[00:01] Ham transkript metni." });
+    expect(s).toContain("HAM ALTYAZI:");
+    expect(s).toContain("Ham transkript metni.");
   });
 
   it("alıntılı soruyu ve geçmişi kurar", () => {

@@ -90,7 +90,7 @@ export function takesToTimed(takes: VoiceTake[], gapMs: number, source: string):
     if (!take.note && !stt?.words.length) continue;
     lang ||= stt?.lang ?? "";
     if (out.length) out.push({ k: "br" });
-    const seg = take.link?.segmentId ?? null;
+    const seg = take.link ? `${take.link.sourceId ?? ""}:${take.link.segmentId}` : null;
     if (seg && seg !== lastSeg) out.push({ k: "note", id: newId(), text: `Bölüm: ${take.link!.title}` });
     lastSeg = seg ?? lastSeg;
     if (!it) {
@@ -138,14 +138,17 @@ export function moveTake<T>(list: T[], from: number, to: number): T[] {
   return next;
 }
 
-/** Ardışık, aynı bölüme bağlı parçaları bir paragrafta toplar (ses akışını metin gibi göstermek için). */
-export function groupTakes<T extends { take: VoiceTake }>(items: T[]): { segmentId: string | null; title: string | null; items: T[] }[] {
-  const out: { segmentId: string | null; title: string | null; items: T[] }[] = [];
+/** Ardışık, aynı kaynak ve bölüme bağlı parçaları bir paragrafta toplar (ses akışını metin gibi göstermek için). */
+export function groupTakes<T extends { take: VoiceTake }>(
+  items: T[],
+): { sourceId: string | null; segmentId: string | null; title: string | null; items: T[] }[] {
+  const out: { sourceId: string | null; segmentId: string | null; title: string | null; items: T[] }[] = [];
   for (const it of items) {
+    const src = it.take.link?.sourceId ?? null;
     const seg = it.take.link?.segmentId ?? null;
     const last = out[out.length - 1];
-    if (last && last.segmentId === seg) last.items.push(it);
-    else out.push({ segmentId: seg, title: it.take.link?.title ?? null, items: [it] });
+    if (last && last.segmentId === seg && last.sourceId === src) last.items.push(it);
+    else out.push({ sourceId: src, segmentId: seg, title: it.take.link?.title ?? null, items: [it] });
   }
   return out;
 }

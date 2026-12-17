@@ -1,4 +1,4 @@
-import { mainModel } from "./ai";
+import { modelForTask } from "./ai";
 import { streamChat } from "./api";
 import { fmtTime, newId, wordNumbers } from "./timed";
 import type { ImageMeta, Settings, TimedDoc, TimedItem } from "./types";
@@ -432,7 +432,7 @@ export async function refineWithAI(
     try {
       const text = await streamChat({
         ai: s,
-        model: mainModel(s),
+        model: modelForTask(s, "wordCheck"),
         system: PLACE_PROMPT,
         user: buildPlaceRequest(group, tokens, spoken, meta),
         temperature: 0,

@@ -1,4 +1,5 @@
 import { inferStage } from "./home";
+import { isDerivedSource } from "./sources";
 import type { Project, ProjectMeta } from "./types";
 
 /** Açık projeden liste özeti (Rust tarafındaki `meta_of` ile aynı alanlar). */
@@ -18,7 +19,7 @@ export function metaOf(p: Project, updatedAt: number): ProjectMeta {
     pinned: !!p.pinned,
     archived: !!p.archived,
     sources: p.sources
-      .filter((s) => s.url.trim() && !s.clarifiedFrom && !s.mixedFrom?.length)
+      .filter((s) => s.url.trim() && !isDerivedSource(s) && !s.mixedFrom?.length)
       .map((s) => ({ url: s.url, title: s.title })),
   };
 }

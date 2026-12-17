@@ -1,6 +1,6 @@
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { streamChat } from "./api";
-import { mainModel } from "./ai";
+import { modelForTask } from "./ai";
 import { CLARITY_REVIEW_PROMPT } from "./prompts";
 import { NOTE_MARK } from "./scriptPlace";
 import type { Settings } from "./types";
@@ -173,7 +173,7 @@ export function reviewClarity(doc: PMNode, s: Settings, onProgress: (done: numbe
     for (let i = 0; i < chunks.length; i++) {
       if (cancelled) throw new Error("İptal edildi");
       const user = JSON.stringify({ paragraflar: chunks[i].map((b) => ({ id: b.id, metin: blockPrompt(b) })) }, null, 1);
-      const h = streamChat({ ai: s, model: mainModel(s), system: CLARITY_REVIEW_PROMPT, user, temperature: 0.2 });
+      const h = streamChat({ ai: s, model: modelForTask(s, "clarityReview"), system: CLARITY_REVIEW_PROMPT, user, temperature: 0.2 });
       cancelCur = h.cancel;
       const text = await h.done;
       cancelCur = null;

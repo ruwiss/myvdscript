@@ -1,45 +1,74 @@
+import { formatSourceBlocks, type MultiPromptSource } from "./prompts";
+import { segmentsToMarkdown } from "./segmentParser";
 import type { ChatMessage, Segment } from "./types";
 
 /** Bağlam olarak gönderilecek kaynak metnin üst sınırı (karakter); uzun videolarda baştan/sondan kırpılır. */
 export const CHAT_CONTEXT_MAX = 60000;
+/** Çoklu video sohbetinde ham kaynak altyazıları için ek bağlam bütçesi (karakter). */
+export const CHAT_RAW_MULTI_MAX = 28000;
 /** Modele gönderilen önceki mesaj sayısı (en yeniler). */
 export const CHAT_HISTORY_MAX = 20;
 
-export const CHAT_SYSTEM_PROMPT = `Sen bilgili ve yardımsever bir araştırma asistanısın. Kullanıcı bir YouTube videosunun Türkçe'ye düzenlenmiş metni üzerinde çalışıyor ve bu metinle ilgili sorular soracak.
+export const CHAT_SYSTEM_PROMPT = `Sen bilgili ve yardımsever bir araştırma asistanısın. Kullanıcı bir YouTube videosunun (veya birden fazla videonun birleştirilmiş) Türkçe metni üzerinde çalışıyor ve bu metinle ilgili sorular soracak.
 
 Kurallar:
 - Türkçe yanıt ver. Net ve öz ol; soru gerektirmedikçe uzun yazma.
-- Önce aşağıdaki kaynak metne dayan. Metinde olmayan bir bilgiyi kendi bilginden ekliyorsan bunu açıkça belirt ("Metinde geçmiyor ama…").
+- Önce aşağıdaki kaynak metne ve varsa ham kaynak altyazılarına dayan. Metinde olmayan bir bilgiyi kendi bilginden ekliyorsan bunu açıkça belirt ("Metinde geçmiyor ama…").
+- Çoklu video projesinde hangi bilginin hangi videodan geldiği sorulursa [V1], [V2]… etiketlerine ve ham kaynak altyazılarına bakarak netçe belirt.
 - Metindeki iddiaların doğruluğu sorulursa kendi bilginle değerlendir; emin değilsen bunu söyle, tahmini kesinmiş gibi sunma.
 - Web araması yapamazsın.
 - Gerektiğinde Markdown (kalın, liste, kod) kullanabilirsin.`;
 
-/** Bölümleri başlıklarıyla düz metne çevirir; sınırı aşarsa ortasından kırpar. */
-export function sourceContext(segments: Segment[], max = CHAT_CONTEXT_MAX): string {
-  const full = segments
-    .map((s) => (s.title ? `## ${s.title}\n\n${s.text.trim()}` : s.text.trim()))
-    .filter(Boolean)
-    .join("\n\n");
+function clipMiddle(full: string, max: number): string {
   if (full.length <= max) return full;
   const head = Math.floor(max * 0.6);
   const tail = max - head;
   return `${full.slice(0, head)}\n\n[… metnin ortası uzunluk nedeniyle çıkarıldı …]\n\n${full.slice(full.length - tail)}`;
 }
 
+/** Bölümleri başlıklarıyla düz metne çevirir; çoklu kaynak etiketleri istenirse [V1 dk:sn] işaretlerini korur. */
+export function sourceContext(segments: Segment[], max = CHAT_CONTEXT_MAX, opts?: { includeSourceTags?: boolean }): string {
+  const useTags = !!opts?.includeSourceTags && segments.some((s) => s.marks?.some((m) => !!m.sourceTag));
+  const full = useTags
+    ? segmentsToMarkdown(segments)
+    : segments
+        .map((s) => (s.title ? `## ${s.title}\n\n${s.text.trim()}` : s.text.trim()))
+        .filter(Boolean)
+        .join("\n\n");
+  return clipMiddle(full, max);
+}
+
+export interface ChatContextExtra {
+  /** Çoklu video kaynakların ham altyazıları (V1, V2…): işlenmiş metne ek olarak modele verilir. */
+  rawSources?: MultiPromptSource[];
+  /** Tekli kaynakta işlenmiş bölüm yoksa kullanılacak ham altyazı. */
+  rawTranscript?: string;
+}
+
 export function buildChatSystem(
   title: string,
   segments: Segment[],
   sourceLegend?: { tag: string; title: string }[],
+  extra?: ChatContextExtra,
 ): string {
-  const ctx = sourceContext(segments);
-  const head = title.trim() ? `Video başlığı: ${title.trim()}\n\n` : "";
-  const multi =
-    sourceLegend && sourceLegend.length > 1
-      ? `Bu metin ${sourceLegend.length} farklı videodan harmanlanmış tek bir birleşik senaryodur:\n` +
-        sourceLegend.map((s) => `- ${s.tag}: ${s.title || s.tag}`).join("\n") +
-        "\n\n"
+  const isMulti = !!(sourceLegend && sourceLegend.length > 1);
+  const ctx = segments.length
+    ? sourceContext(segments, CHAT_CONTEXT_MAX, { includeSourceTags: isMulti })
+    : extra?.rawTranscript?.trim()
+      ? clipMiddle(extra.rawTranscript.trim(), CHAT_CONTEXT_MAX)
       : "";
-  return `${CHAT_SYSTEM_PROMPT}\n\n${head}${multi}KAYNAK METİN:\n\n${ctx || "(henüz metin yok)"}`;
+  const head = title.trim() ? `Video başlığı: ${title.trim()}\n\n` : "";
+  const multi = isMulti
+    ? `Bu metin ${sourceLegend!.length} farklı videodan harmanlanmış tek bir birleşik senaryodur:\n` +
+      sourceLegend!.map((s) => `- ${s.tag}: ${s.title || s.tag}`).join("\n") +
+      "\n\n"
+    : "";
+  const validRaws = (extra?.rawSources ?? []).filter((r) => r.transcript.trim());
+  const rawBlock = validRaws.length
+    ? `\n\nHAM KAYNAK ALTYAZILARI (ayrıntı doğrulama ve videolar arası karşılaştırma için):\n\n${formatSourceBlocks(validRaws, CHAT_RAW_MULTI_MAX)}`
+    : "";
+  const sectionLabel = segments.length ? "KAYNAK METİN" : "HAM ALTYAZI";
+  return `${CHAT_SYSTEM_PROMPT}\n\n${head}${multi}${sectionLabel}:\n\n${ctx || "(henüz metin yok)"}${rawBlock}`;
 }
 
 /** "Açıkla" düğmesiyle sohbete gönderilen kullanıcı mesajının görünen etiketi. */

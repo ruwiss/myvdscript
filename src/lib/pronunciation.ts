@@ -1,5 +1,5 @@
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { insightModelOf } from "./ai";
+import { modelForTask } from "./ai";
 import { streamChat } from "./api";
 import { PRONUNCIATION_PROMPT } from "./prompts";
 import { NOTE_MARK } from "./scriptPlace";
@@ -508,7 +508,7 @@ export function analyzePronunciations(
       if (cancelled) throw new Error("İptal edildi");
       const h = streamChat({
         ai: s,
-        model: insightModelOf(s),
+        model: modelForTask(s, "pronunciation"),
         system: PRONUNCIATION_PROMPT,
         user: buildPronunciationMessage(chunks[i], [...skip]),
         temperature: 0.1,

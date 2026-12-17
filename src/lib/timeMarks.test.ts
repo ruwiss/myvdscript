@@ -90,5 +90,8 @@ describe("zaman işaretleri", () => {
     expect(translatedSentenceAt(segs, 50, "src-2")).toBe("Karşı örnek burada.");
     expect(translatedSentenceAt(segs, 85, "src-1")).toBe("İlk kanıt burada.");
     expect(translatedSentenceAt(segs, 50, "src-1")).toBe("");
+    // Kaynak kimliği belirsiz işaretler başka bir videoya sızmamalı.
+    const untagged = [{ text: "Sahipsiz cümle.", marks: [{ para: 0, start: 0, t: 10 }] }];
+    expect(translatedSentenceAt(untagged, 12, "src-1")).toBe("");
   });
 });

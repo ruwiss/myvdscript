@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { activeCli, aiReady, aiSummary, CLI_PRESETS, insightModelOf, mainModel, modelChoices, newCliProfile, normalizeCli } from "./ai";
+import {
+  activeCli,
+  aiReady,
+  aiSummary,
+  CLI_PRESETS,
+  customTaskModelCount,
+  explicitTaskModel,
+  insightModelOf,
+  mainModel,
+  modelChoices,
+  modelForTask,
+  newCliProfile,
+  normalizeCli,
+} from "./ai";
 import { DEFAULT_SETTINGS } from "./settingsDefaults";
 import type { CliProfile, Settings } from "./types";
 
@@ -62,5 +75,65 @@ describe("yapay zekâ erişim yöntemi", () => {
     expect(preset("codex").profile.command).toContain("-s read-only");
     expect(preset("gemini").profile.command).toContain("--approval-mode plan");
     for (const p of CLI_PRESETS.filter((x) => x.tool)) expect(p.profile.command).toMatch(/\[[^\]]*\{model\}[^\]]*\]/);
+  });
+
+  it("göreve özel model seçimini API ve CLI kiplerinde ayrı ayrı çözümler", () => {
+    const s: Settings = {
+      ...DEFAULT_SETTINGS,
+      model: "gpt-4.1",
+      taskModels: {
+        pronunciation: "gpt-4o-mini",
+        wordCheck: "claude-haiku",
+        clarify: "gpt-4.1-mini",
+      },
+    };
+    expect(modelForTask(s, "transcript")).toBe("gpt-4.1");
+    expect(modelForTask(s, "pronunciation")).toBe("gpt-4o-mini");
+    expect(modelForTask(s, "wordCheck")).toBe("claude-haiku");
+    expect(modelForTask(s, "clarify")).toBe("gpt-4.1-mini");
+    expect(modelForTask(s, "chat")).toBe("gpt-4.1");
+    expect(explicitTaskModel(s, "pronunciation")).toBe("gpt-4o-mini");
+    expect(explicitTaskModel(s, "chat")).toBe("");
+    expect(customTaskModelCount(s)).toBe(3);
+
+    // Eski insightModel geriye dönük olarak chat/pronunciation/entities/chapters için çalışır.
+    const legacy: Settings = { ...DEFAULT_SETTINGS, model: "ana", insightModel: "hizli" };
+    expect(modelForTask(legacy, "chat")).toBe("hizli");
+    expect(modelForTask(legacy, "pronunciation")).toBe("hizli");
+    expect(modelForTask(legacy, "entities")).toBe("hizli");
+    expect(modelForTask(legacy, "chapters")).toBe("hizli");
+    expect(modelForTask(legacy, "wordCheck")).toBe("ana");
+
+    // CLI profili taskModels desteği
+    const cli = {
+      ...newCliProfile(preset("claude")),
+      model: "opus",
+      taskModels: { pronunciation: "haiku", wordCheck: "sonnet" },
+    };
+    const cs = cliSettings([cli]);
+    expect(modelForTask(cs, "transcript")).toBe("opus");
+    expect(modelForTask(cs, "pronunciation")).toBe("haiku");
+    expect(modelForTask(cs, "wordCheck")).toBe("sonnet");
+    expect(modelForTask(cs, "clarify")).toBe("opus");
+    expect(modelChoices(cs, [])).toContain("haiku");
+    expect(modelChoices(cs, [])).toContain("sonnet");
+  });
+
+  it("normalizeCli kayıtlı istemleri ve görev modellerini onarır", () => {
+    const raw = {
+      ...DEFAULT_SETTINGS,
+      taskModels: { pronunciation: "  fast  ", gecersiz: "x", wordCheck: "   " },
+      savedPrompts: [
+        { id: "p1", name: "Özet", prompt: "Kısalt", target: "raw", createdAt: 10 },
+        { id: "p2", name: "", prompt: "   ", target: "processed", createdAt: 20 },
+        { prompt: "Madde madde yaz", target: "processed" },
+      ],
+    } as unknown as Settings;
+    const norm = normalizeCli(raw);
+    expect(norm.taskModels).toEqual({ pronunciation: "fast" });
+    expect(norm.savedPrompts).toHaveLength(2);
+    expect(norm.savedPrompts[0]).toEqual({ id: "p1", name: "Özet", prompt: "Kısalt", target: "raw", createdAt: 10 });
+    expect(norm.savedPrompts[1].target).toBe("processed");
+    expect(norm.savedPrompts[1].name).toBe("Madde madde yaz");
   });
 });

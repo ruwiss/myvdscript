@@ -100,6 +100,14 @@ export interface Source {
   chaptersTr?: { src: string[]; tr: string[] };
   /** "Daha anlaşılır" kopyası ise kaynağının kimliği (aynı videoyu taşır; ana sayfada ayrı video sayılmaz). */
   clarifiedFrom?: string;
+  /** Özel/kayıtlı istemle üretilen sekme ise türetildiği kaynağın kimliği (ana sayfada ayrı video sayılmaz). */
+  promptFrom?: string;
+  /** Kayıtlı bir istemden üretildiyse o istemin kimliği. */
+  promptId?: string;
+  /** Bu sekmenin üretiminde kullanılan özel istem metni (yeniden işleme için). */
+  promptText?: string;
+  /** Bu sekmenin üretiminde kullanılan özel istem hedefi ("raw" | "processed"). */
+  promptTarget?: SavedPromptTarget;
   /** Çoklu video birleştirme sekmesi ise kaynak videoların kimlik ve etiketleri (V1, V2…). */
   mixedFrom?: { sourceId: string; tag: string }[];
   /** Çoklu altyazı çekiminde bu kaynak başarısız olduysa son hata mesajı. */
@@ -233,6 +241,33 @@ export interface StyleReference {
   enabled: boolean;
 }
 
+/** Kayıtlı özel istemin hangi girdi üzerinde çalışacağı: ham transkript veya mevcut işlenmiş metin. */
+export type SavedPromptTarget = "raw" | "processed";
+
+/** Sol panel "Yeniden işle" menüsünde saklanan ve tekrar kullanılabilen kullanıcı istemi. */
+export interface SavedPrompt {
+  id: string;
+  name: string;
+  prompt: string;
+  target: SavedPromptTarget;
+  createdAt: number;
+}
+
+/** Ayrı model seçilebilen yapay zekâ görevleri. */
+export type AiTask =
+  | "transcript"
+  | "clarify"
+  | "customPrompt"
+  | "pronunciation"
+  | "entities"
+  | "wordCheck"
+  | "clarityReview"
+  | "chat"
+  | "chapters";
+
+/** Ana model dışındaki görevler için isteğe bağlı model geçersiz kılmaları (boşsa varsayılan ana model kullanılır). */
+export type TaskModels = Partial<Record<Exclude<AiTask, "transcript">, string>>;
+
 /** Yapay zekâya erişim: API anahtarı ile OpenAI uyumlu sunucu ya da bilgisayardaki bir CLI aracı (abonelik). */
 export type AiProvider = "api" | "cli";
 /** CLI çıktısının nasıl okunacağı. */
@@ -253,6 +288,8 @@ export interface CliProfile {
   model: string;
   /** Açıklama/sohbet modeli; boşsa metin işleme modeli. */
   insightModel: string;
+  /** Göreve özel model geçersiz kılmaları (boşsa genel/varsayılan model kullanılır). */
+  taskModels?: TaskModels;
 }
 
 export interface Settings {
@@ -261,9 +298,13 @@ export interface Settings {
   cliProfileId: string;
   styleEnabled: boolean;
   styleReferences: StyleReference[];
+  /** Sol panelden kaydedilen özel yeniden işleme istemleri. */
+  savedPrompts: SavedPrompt[];
   baseUrl: string;
   model: string;
   insightModel: string;
+  /** API kipinde göreve özel model geçersiz kılmaları (boşsa varsayılan ana model kullanılır). */
+  taskModels?: TaskModels;
   temperature: number;
   systemPrompt: string;
   insightPrompt: string;

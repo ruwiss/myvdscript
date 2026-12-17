@@ -3,13 +3,14 @@ import { onYtdlpStatus, streamChat } from "../lib/api";
 import { segStyle } from "../lib/colors";
 import { buildInsightMessage, CUSTOM_PROMPT_PLACEHOLDER } from "../lib/prompts";
 import { markAt, paragraphsOf, sentenceAtTime } from "../lib/segmentParser";
-import { activeSource, isMixedSource, rawSourcesOf, resolveMarkSourceId, sourceLabel } from "../lib/sources";
+import { activeSource, isDerivedSource, isMixedSource, rawSourcesOf, resolveMarkSourceId, sourceLabel } from "../lib/sources";
 import { speak } from "../lib/speech";
 import { VOICE_RECORD_EVENT } from "../lib/voice";
-import type { Insight, ProcState, Project, SentenceMark, Segment, Settings, Source } from "../lib/types";
+import type { Insight, ProcState, Project, SavedPrompt, SavedPromptTarget, SentenceMark, Segment, Settings, Source } from "../lib/types";
 import { extractVideoLinks, getVideoState, subscribeVideo, videoIdOf } from "../lib/youtube";
 import { PromptDialog } from "./Dialogs";
-import { aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
+import { CustomPromptDialog } from "./CustomPromptDialog";
+import { aiNotReadyMsg, aiReady, modelForTask } from "../lib/ai";
 import { InsightCard } from "./InsightCard";
 import { TextEditDialog } from "./TextEditDialog";
 import { SpeakIcon } from "./SpeakIcon";
@@ -36,6 +37,8 @@ interface Props {
   onReprocess: () => void;
   onEditText: (sourceId: string, segments: Segment[]) => void;
   onCustomRun: (prompt: string) => void;
+  onCustomPrompt: (opts: { name?: string; prompt: string; target: SavedPromptTarget; savedPromptId?: string }) => void;
+  onSavedPrompts: (list: SavedPrompt[]) => void;
   /** Metni, konuyu bilmeyen biri için daha anlaşılır hale getirip yeni kaynak sekmesi olarak ekler. */
   onClarify: () => void;
   onCancel: () => void;
@@ -346,6 +349,8 @@ export function LeftPane({
   onExplainInChat,
   onReprocess,
   onCustomRun,
+  onCustomPrompt,
+  onSavedPrompts,
   onClarify,
   onEditText,
   onCancel,
@@ -374,6 +379,7 @@ export function LeftPane({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
+  const [customPromptOpen, setCustomPromptOpen] = useState(false);
   const [replaceSeed, setReplaceSeed] = useState<string | null>(null);
   const [sel, setSel] = useState<Sel | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -458,8 +464,10 @@ export function LeftPane({
     setLive(null);
     setAdding(false);
     setCustomOpen(false);
+    setCustomPromptOpen(false);
     setEditOpen(false);
     setReplaceSeed(null);
+    setActiveSeg(0);
   }, [project.id, source.id]);
 
   const readSelection = useCallback(() => {
@@ -536,7 +544,7 @@ export function LeftPane({
   // Seçili metni ayrı bir kart yerine orta sohbet ("Sor") panelinde açıklatır.
   const explain = () => {
     if (!sel) return;
-    if (!aiReady(settings)) return onToast(aiNotReadyMsg(settings), "error");
+    if (!aiReady(settings, "chat")) return onToast(aiNotReadyMsg(settings), "error");
     const { quote, context } = sel;
     window.getSelection()?.removeAllRanges();
     setSel(null);
@@ -615,12 +623,13 @@ export function LeftPane({
     const targetSrcId = span?.dataset.src || activeVideoSrc?.id || source.id;
     const segId = el.closest<HTMLElement>("p[data-seg]")?.dataset.seg;
     const marks = segments.find((s) => s.id === segId)?.marks;
-    const nextSame = marks?.find((m) => {
-      if (m.t <= t) return false;
-      if (!mixed) return true;
-      return resolveMarkSourceId(source, m) === targetSrcId && m.t - t <= 45;
-    });
-    const end = nextSame?.t ?? t + (mixed ? 20 : 25);
+    let nextSameT: number | undefined;
+    for (const m of marks ?? []) {
+      if (m.t <= t) continue;
+      if (mixed && (resolveMarkSourceId(source, m) !== targetSrcId || m.t - t > 45)) continue;
+      if (nextSameT === undefined || m.t < nextSameT) nextSameT = m.t;
+    }
+    const end = nextSameT ?? t + (mixed ? 20 : 25);
     onPlayMark(targetSrcId, t, end);
   };
 
@@ -698,7 +707,35 @@ export function LeftPane({
   const hasContent = !!source.transcriptRaw || segments.length > 0;
   const rawSources = useMemo(() => rawSourcesOf(project), [project]);
   const canSynthesize = rawSources.filter((s) => s.url.trim() || s.transcriptRaw.trim() || s.segments.length > 0).length >= 2;
-  const hasMixedTab = project.sources.some((s) => isMixedSource(s) && !s.clarifiedFrom);
+  const hasMixedTab = project.sources.some((s) => isMixedSource(s) && !isDerivedSource(s));
+  const canUseRaw = useMemo(() => {
+    if (mixed) {
+      return (source.mixedFrom ?? []).some((ref) => {
+        const s = project.sources.find((x) => x.id === ref.sourceId);
+        return !!(s && (s.transcriptRaw.trim() || s.segments.length > 0));
+      });
+    }
+    if (source.transcriptRaw.trim()) return true;
+    let node: Source | undefined = source;
+    const seen = new Set<string>([source.id]);
+    while (node && (node.clarifiedFrom || node.promptFrom)) {
+      const parentId: string = node.clarifiedFrom ?? node.promptFrom!;
+      if (seen.has(parentId)) break;
+      seen.add(parentId);
+      node = project.sources.find((x) => x.id === parentId);
+      if (node?.transcriptRaw.trim()) return true;
+    }
+    return false;
+  }, [mixed, source, project.sources]);
+  const canUseProcessed = segments.length > 0;
+  const savedPrompts = settings.savedPrompts ?? [];
+  const reprocessMeta = source.clarifiedFrom
+    ? { label: "Yeniden anlaşılır yap", sub: "Kaynak metinden yeniden sadeleştir" }
+    : source.promptFrom && source.promptText
+      ? { label: "Bu istemle yeniden işle", sub: source.promptTarget === "raw" ? "Ham transkript üzerinden tekrar üret" : "İşlenmiş metin üzerinden tekrar üret" }
+      : mixed
+        ? { label: "Yeniden birleştir", sub: "Tüm kaynaklardan yeniden sentezle" }
+        : { label: "Yeniden işle", sub: "Varsayılan istemle" };
   const mixLegend = useMemo(() => {
     if (!mixed) return [];
     return (source.mixedFrom ?? [])
@@ -732,7 +769,7 @@ export function LeftPane({
         >
           <SearchIcon />
         </button>
-        {segments.length > 0 && (
+        {(segments.length > 0 || !!source.transcriptRaw.trim()) && (
           <button
             className={"btn small chat-toggle" + (chatOpen ? " on" : "")}
             onClick={onToggleChat}
@@ -770,25 +807,24 @@ export function LeftPane({
               </button>
               {procMenu && (
                 <div className="menu right proc-menu">
-                  {(source.transcriptRaw || mixed) && (
+                  {(source.transcriptRaw || mixed || source.clarifiedFrom || (source.promptFrom && source.promptText)) && (
                     <button
                       onClick={() => {
                         closeMenu();
                         onReprocess();
                       }}
                     >
-                      {mixed ? "Yeniden birleştir" : "Yeniden işle"}{" "}
-                      <span className="muted">{mixed ? "Tüm kaynaklardan yeniden sentezle" : "Varsayılan istemle"}</span>
+                      {reprocessMeta.label} <span className="muted">{reprocessMeta.sub}</span>
                     </button>
                   )}
-                  {segments.length > 0 && (
+                  {(canUseRaw || canUseProcessed) && (
                     <button
                       onClick={() => {
                         closeMenu();
-                        setCustomOpen(true);
+                        setCustomPromptOpen(true);
                       }}
                     >
-                      AI ile düzenle… <span className="muted">Mevcut metin + altyazı bağlamı + talimatın</span>
+                      Özel istemle işle… <span className="muted">Kayıtlı veya yeni istemle ayrı sekmede</span>
                     </button>
                   )}
                   {segments.length > 0 && (
@@ -800,6 +836,48 @@ export function LeftPane({
                     >
                       Daha anlaşılır hale getir <span className="muted">Konuyu bilmeyen biri için, yeni sekmede</span>
                     </button>
+                  )}
+                  {segments.length > 0 && (
+                    <button
+                      onClick={() => {
+                        closeMenu();
+                        setCustomOpen(true);
+                      }}
+                    >
+                      AI ile yerinde düzenle… <span className="muted">Mevcut metni aynı sekmede güncelle</span>
+                    </button>
+                  )}
+                  {savedPrompts.length > 0 && (
+                    <>
+                      <div className="menu-sep" />
+                      <div className="menu-label muted">Kayıtlı istemler (yeni sekme)</div>
+                      {savedPrompts.map((sp) => {
+                        const allowed = sp.target === "raw" ? canUseRaw : canUseProcessed;
+                        return (
+                          <button
+                            key={sp.id}
+                            disabled={!allowed}
+                            title={
+                              allowed
+                                ? sp.prompt
+                                : sp.target === "raw"
+                                  ? "Bu kaynakta ham transkript yok"
+                                  : "Bu sekmede işlenmiş metin yok"
+                            }
+                            onClick={() => {
+                              closeMenu();
+                              onCustomPrompt({ name: sp.name, prompt: sp.prompt, target: sp.target, savedPromptId: sp.id });
+                            }}
+                          >
+                            <span className="proc-saved-row">
+                              <span className="ellipsis">{sp.name}</span>
+                              <span className={"cp-badge " + sp.target}>{sp.target === "raw" ? "Ham" : "İşlenmiş"}</span>
+                            </span>
+                            <span className="muted ellipsis proc-saved-preview">{sp.prompt}</span>
+                          </button>
+                        );
+                      })}
+                    </>
                   )}
                   {source.url.trim() && (
                     <button
@@ -868,7 +946,13 @@ export function LeftPane({
                   {sourceLabel(s, i)}
                 </button>
                 {(project.sources.length > 1 || s.url || s.transcriptRaw || s.segments.length > 0) && (
-                  <button className="source-tab-x" title="Kaynağı sil" aria-label="Kaynağı sil" onClick={() => onRemoveSource(s.id)}>
+                  <button
+                    className="source-tab-x"
+                    disabled={proc.running}
+                    title={proc.running ? "İşlem bitince kaynak silinebilir" : "Kaynağı sil"}
+                    aria-label="Kaynağı sil"
+                    onClick={() => onRemoveSource(s.id)}
+                  >
                     ×
                   </button>
                 )}
@@ -1025,18 +1109,53 @@ export function LeftPane({
         >
           <div className="reader-col">
             {segments.length === 0 && !busyHere && !queued && (
-              <div className="empty start-empty">
-                <p className="start-title">Henüz kaynak metin yok</p>
-                <p className="muted">Bir ya da birden fazla YouTube bağlantısı yapıştırın (altyazılar çekilip Türkçe'ye düzenlenir/birleştirilir) ya da kendi metninizi olduğu gibi ekleyin.</p>
-                <SourceForm
-                  key={source.id}
-                  initialUrl={source.url}
-                  initialTitle={source.title}
-                  submitLabel="Başlat"
-                  onUrls={onFetchUrls}
-                  onText={onFetchText}
-                />
-              </div>
+              mixed ? (
+                <div className="empty start-empty">
+                  <p className="start-title">Birleşik script henüz oluşturulmadı</p>
+                  <p className="muted">
+                    Kaynak videolardaki altyazılar hazır olduğunda tüm videoları tek akıcı senaryoda birleştirebilirsin.
+                  </p>
+                  <div className="row" style={{ gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
+                    <button className="btn primary" disabled={proc.running || !canSynthesize} onClick={onSynthesize}>
+                      ✦ Şimdi birleştir
+                    </button>
+                    {canUseRaw && (
+                      <button className="btn" disabled={proc.running} onClick={() => setCustomPromptOpen(true)}>
+                        Özel istemle işle…
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : source.transcriptRaw.trim() ? (
+                <div className="empty start-empty">
+                  <p className="start-title">Ham altyazı hazır</p>
+                  <p className="muted">
+                    Bu kaynağın ham altyazısı indirildi ({source.transcriptRaw.trim().length.toLocaleString("tr-TR")} karakter).
+                    {hasMixedTab ? " Çoklu birleştirme bu altyazıyı otomatik olarak kullanır; istersen bu videoyu tek başına da işleyebilirsin." : ""}
+                  </p>
+                  <div className="row" style={{ gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
+                    <button className="btn primary" disabled={proc.running} onClick={onReprocess}>
+                      Varsayılan istemle işle
+                    </button>
+                    <button className="btn" disabled={proc.running} onClick={() => setCustomPromptOpen(true)}>
+                      Özel istemle işle…
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="empty start-empty">
+                  <p className="start-title">Henüz kaynak metin yok</p>
+                  <p className="muted">Bir ya da birden fazla YouTube bağlantısı yapıştırın (altyazılar çekilip Türkçe'ye düzenlenir/birleştirilir) ya da kendi metninizi olduğu gibi ekleyin.</p>
+                  <SourceForm
+                    key={source.id}
+                    initialUrl={source.url}
+                    initialTitle={source.title}
+                    submitLabel="Başlat"
+                    onUrls={onFetchUrls}
+                    onText={onFetchText}
+                  />
+                </div>
+              )
             )}
             {segments.map((seg, i) => {
               const st = segStyle(i, settings.segmentTint);
@@ -1138,8 +1257,8 @@ export function LeftPane({
 
       {customOpen && (
         <PromptDialog
-          title="AI ile düzenle"
-          hint="Mevcut metnin tamamı ve bağlam için ham altyazı AI’a gönderilir. Yazdığınız talimata göre mevcut metin düzenlenir. Önceki sürüm geçmişte saklanır. Ctrl+Enter ile gönderin."
+          title="AI ile yerinde düzenle"
+          hint="Mevcut metnin tamamı ve bağlam için ham altyazı AI’a gönderilir. Yazdığınız talimata göre mevcut metin aynı sekmede güncellenir. Önceki sürüm geçmişte saklanır. Ctrl+Enter ile gönderin."
           placeholder={CUSTOM_PROMPT_PLACEHOLDER}
           confirmLabel="Çalıştır"
           onCancel={() => setCustomOpen(false)}
@@ -1150,12 +1269,27 @@ export function LeftPane({
         />
       )}
 
+      {customPromptOpen && (
+        <CustomPromptDialog
+          savedPrompts={savedPrompts}
+          canUseRaw={canUseRaw}
+          canUseProcessed={canUseProcessed}
+          isMulti={mixed}
+          onSavePrompts={onSavedPrompts}
+          onCancel={() => setCustomPromptOpen(false)}
+          onRun={(opts) => {
+            setCustomPromptOpen(false);
+            onCustomPrompt(opts);
+          }}
+        />
+      )}
+
       {active && (
         <InsightCard
           insight={active}
           anchor={anchorRect}
           models={models}
-          defaultModel={insightModelOf(settings)}
+          defaultModel={modelForTask(settings, "chat")}
           live={live && live.id === active.id ? live : null}
           onClose={closeCard}
           onDelete={() => removeInsight(active.id)}

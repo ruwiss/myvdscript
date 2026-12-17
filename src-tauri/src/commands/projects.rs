@@ -47,8 +47,10 @@ fn meta_of(v: &Value) -> Value {
         .map(|a| {
             a.iter()
                 .filter(|s| s["url"].as_str().map(|u| !u.trim().is_empty()).unwrap_or(false))
-                // "Anlaşılır" kopyaları aynı videoyu taşır; ana sayfada ayrı video sayılmaz.
+                // "Anlaşılır", özel istem ve çoklu birleşik sekmeler ana sayfada ayrı video sayılmaz.
                 .filter(|s| s["clarifiedFrom"].as_str().map(|v| v.is_empty()).unwrap_or(true))
+                .filter(|s| s["promptFrom"].as_str().map(|v| v.is_empty()).unwrap_or(true))
+                .filter(|s| s["mixedFrom"].as_array().map(|a| a.is_empty()).unwrap_or(true))
                 .map(|s| json!({ "url": s["url"], "title": s.get("title").cloned().unwrap_or(json!("")) }))
                 .collect()
         })
@@ -273,7 +275,14 @@ mod tests {
     fn meta_summarizes_new_fields() {
         let v = json!({
             "id": "a", "title": "T", "url": "u1", "createdAt": 1, "updatedAt": 2,
-            "sources": [{"url": "u1", "title": "V1", "segments": [1]}, {"url": "", "title": ""}, {"url": "u2", "title": "V2"}],
+            "sources": [
+                {"url": "u1", "title": "V1", "segments": [1]},
+                {"url": "", "title": ""},
+                {"url": "u2", "title": "V2"},
+                {"url": "u1", "title": "Anlaşılır · V1", "clarifiedFrom": "s1"},
+                {"url": "u1", "title": "Özet · V1", "promptFrom": "s1"},
+                {"url": "u1", "title": "Birleşik", "mixedFrom": [{"sourceId": "s1", "tag": "V1"}]}
+            ],
             "checklist": [{"id":"1","text":"a","done":true},{"id":"2","text":"b","done":false}],
             "note": "n", "pinned": true,
         });

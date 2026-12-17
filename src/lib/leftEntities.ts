@@ -1,4 +1,4 @@
-import { insightModelOf } from "./ai";
+import { modelForTask } from "./ai";
 import { streamChat } from "./api";
 import { foldTr, foldTrQuery } from "./paneSearch";
 import { LEFT_ENTITIES_PROMPT } from "./prompts";
@@ -29,7 +29,7 @@ const WORD_CHAR = /[\p{L}\p{N}_]/u;
 const MAX_TERM_LEN = 80;
 const MAX_TERM_WORDS = 6;
 const MAX_EXTRACT_CHUNK_CHARS = 12_000;
-const MAX_EXTRACT_CHUNKS = 3;
+const MAX_EXTRACT_CHUNKS = 6;
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const normalizeApostrophes = (s: string) => s.replace(/’/g, "'");
@@ -338,7 +338,7 @@ export function extractLeftEntities(
       if (cancelled) throw new Error("İptal edildi");
       const h = chat({
         ai: settings,
-        model: insightModelOf(settings),
+        model: modelForTask(settings, "entities"),
         system: LEFT_ENTITIES_PROMPT,
         user: buildLeftEntitiesMessage(chunk, skip),
         temperature: 0.1,

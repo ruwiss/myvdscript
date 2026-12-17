@@ -12,12 +12,13 @@ import {
   type ProcessKind,
   type ResumeState,
 } from "../lib/pipeline";
-import { buildEditMessage, EDIT_SYSTEM_PROMPT, tagSourceTranscript } from "../lib/prompts";
+import { buildCustomRawMultiMessage, buildEditMessage, EDIT_SYSTEM_PROMPT, tagSourceTranscript, type MultiPromptSource } from "../lib/prompts";
 import { parseSegments, segmentsToMarkdown } from "../lib/segmentParser";
 import {
   activeSource,
   addSource,
   applyProcessed,
+  isDerivedSource,
   isMixedSource,
   makeMixedSource,
   makeSource,
@@ -30,9 +31,10 @@ import {
   titleFromText,
   withPastedText,
 } from "../lib/sources";
-import { aiNotReadyMsg, aiReady, mainModel } from "../lib/ai";
+import { aiNotReadyMsg, aiReady, modelForTask } from "../lib/ai";
 import { extractLeftEntities, mergeLeftEntities } from "../lib/leftEntities";
-import type { Project, ProcState, Segment, Settings, Source } from "../lib/types";
+import type { Project, ProcState, SavedPromptTarget, Segment, Settings, Source } from "../lib/types";
+import { videoIdOf } from "../lib/youtube";
 
 export const IDLE: ProcState = { running: false, phase: null, progress: null, error: null, live: null, sourceId: null, projectId: null, resumable: false };
 
@@ -120,7 +122,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   const extractEntitiesBg = useCallback(
     (pid: string, segs: Segment[]) => {
       const cfg = settingsRef.current;
-      if (!segs.length || !aiReady(cfg)) return;
+      if (!segs.length || !aiReady(cfg, "entities")) return;
       const cur = projectRef.current?.id === pid ? projectRef.current : null;
       const existingTerms = (cur?.leftEntities ?? []).map((e) => e.term);
       const handle = extractLeftEntities(segs, cfg, { existingTerms });
@@ -210,11 +212,20 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       pid: string,
       sourceId: string,
       text: string,
-      o: { label: string; resume?: Resumable; kind?: ProcessKind; sourceMap?: Record<string, string>; multi?: boolean },
+      o: {
+        label: string;
+        resume?: Resumable;
+        kind?: ProcessKind;
+        customPrompt?: string;
+        sourceMap?: Record<string, string>;
+        multi?: boolean;
+      },
     ) => {
       const s: Settings = settingsRef.current;
+      const kind = o.kind ?? o.resume?.state.kind;
+      const task = kind === "clarify" ? "clarify" : kind === "customRaw" || kind === "customProcessed" ? "customPrompt" : "transcript";
       if (!o.resume) {
-        if (!aiReady(s)) {
+        if (!aiReady(s, task)) {
           setProc({ ...IDLE, sourceId, projectId: pid, error: `${aiNotReadyMsg(s)}.` });
           openSettings();
           return;
@@ -222,14 +233,13 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       }
       resumeRef.current = null;
       multiResumeRef.current = null;
-      const kind = o.kind ?? o.resume?.state.kind;
       setProc({ running: true, phase: "ai", progress: { done: 0, total: 1 }, error: null, live: [], sourceId, projectId: pid, resumable: false });
       const pipeline = processTranscript(
         text,
         s,
         (segs: Segment[]) => setProc((p) => ({ ...p, live: segs })),
         (progress) => setProc((p) => ({ ...p, progress })),
-        { resume: o.resume?.state, kind, sourceMap: o.sourceMap, multi: o.multi },
+        { resume: o.resume?.state, kind, customPrompt: o.customPrompt, sourceMap: o.sourceMap, multi: o.multi },
       );
       runRef.current = pipeline;
       let historyPushed = o.resume?.historyPushed ?? false;
@@ -239,8 +249,17 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         await updateProject(pid, (p) => patchSource(p, sourceId, (src) => applyProcessed(src, segs, o.label, Date.now(), historyPushed)));
         bumpStage(pid, "processed");
         extractEntitiesBg(pid, segs);
-        // Yeni AI metni geldiyse "Anlaşılır" sekmesi de (ayar açıksa) hemen ardından üretilir.
-        if (kind !== "clarify" && segs.length && settingsRef.current.autoClarify && (await clarifyRef.current(pid, sourceId, false))) return;
+        // Yeni ana AI metni geldiyse "Anlaşılır" sekmesi de (ayar açıksa) hemen ardından üretilir.
+        if (
+          kind !== "clarify" &&
+          kind !== "customRaw" &&
+          kind !== "customProcessed" &&
+          segs.length &&
+          settingsRef.current.autoClarify &&
+          (await clarifyRef.current(pid, sourceId, false))
+        ) {
+          return;
+        }
         setProc(IDLE);
       } catch (e: any) {
         if (sourceGone(pid, sourceId)) return setProc(IDLE);
@@ -324,7 +343,10 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         const partial = pe?.partial ?? [];
         if (partial.length) {
           const keep = historyPushed;
-          await updateProject(pid, (p) => patchSource(p, mixSourceId, (src) => applyProcessed(src, partial, o.label, Date.now(), keep))).catch(() => {});
+          const refs = inputs.map((x) => ({ sourceId: x.sourceId, tag: x.tag }));
+          await updateProject(pid, (p) =>
+            patchSource(p, mixSourceId, (src) => ({ ...applyProcessed(src, partial, o.label, Date.now(), keep), mixedFrom: refs })),
+          ).catch(() => {});
           historyPushed = true;
         }
         if (pe) {
@@ -542,11 +564,11 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
    * Altyazısı henüz çekilmemiş video kaynakları varsa önce onların altyazısını çeker.
    */
   const synthesizeProject = useCallback(
-    async (targetMixId?: string) => {
+    async (targetMixId?: string, customTitle?: string) => {
       const p = projectRef.current;
       if (!p || procRef.current.running) return;
       const cfg = settingsRef.current;
-      if (!aiReady(cfg)) {
+      if (!aiReady(cfg, "transcript")) {
         openSettings();
         toast(aiNotReadyMsg(cfg), "error");
         return;
@@ -559,8 +581,8 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
 
       const pid = p.id;
       const existingMix =
-        (targetMixId ? p.sources.find((s) => s.id === targetMixId && !s.clarifiedFrom) : null) ??
-        p.sources.find((s) => isMixedSource(s) && !s.clarifiedFrom);
+        (targetMixId ? p.sources.find((s) => s.id === targetMixId && !isDerivedSource(s)) : null) ??
+        p.sources.find((s) => isMixedSource(s) && !isDerivedSource(s));
       const initialRefs = raws.map((s, i) => ({ sourceId: s.id, tag: `V${i + 1}` }));
       let mixId: string;
       if (existingMix) {
@@ -643,9 +665,223 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       }
 
       if (failCount) toast(`${failCount} kaynağın altyazısı alınamadı; ${inputs.length} kaynak birleştiriliyor`, "error");
-      await runMulti(pid, mixId, inputs, { label: `${inputs.length} video birleşimi` });
+      // Gerçekleşen V1/V2 etiketlerini akış başlamadan önce birleşik sekmeye işle (kısmi/canlı eşleşme uyumu).
+      const readyRefs = inputs.map((x) => ({ sourceId: x.sourceId, tag: x.tag }));
+      await updateProject(pid, (cur) => patchSource(cur, mixId, (s) => ({ ...s, mixedFrom: readyRefs }))).catch(() => {});
+      await runMulti(pid, mixId, inputs, { label: `${inputs.length} video birleşimi`, customTitle });
     },
     [projectRef, settingsRef, openSettings, toast, mutate, updateProject, runMulti],
+  );
+
+  /**
+   * Özel / kayıtlı istemi çalıştırır ve sonucu her zaman ayrı bir kaynak sekmesinde açar:
+   * - `target === "raw"`: varsayılan sistem istemi yerine bu istemle ham transkript(ler)i işler (orijinal sekme korunur).
+   * - `target === "processed"`: aktif sekmedeki işlenmiş metin üzerine bu istemi uygular (yeni sekmede açılır).
+   */
+  const runCustomPrompt = useCallback(
+    async (opts: { name?: string; prompt: string; target: SavedPromptTarget; savedPromptId?: string }) => {
+      const p = projectRef.current;
+      const promptText = opts.prompt.trim();
+      if (!p || procRef.current.running || !promptText) return;
+      const cfg = settingsRef.current;
+      if (!aiReady(cfg, "customPrompt")) {
+        openSettings();
+        toast(aiNotReadyMsg(cfg), "error");
+        return;
+      }
+      const src = activeSource(p);
+      const labelPrefix = opts.name?.trim() || "Özel";
+
+      // Türetilmiş sekmelerde (Anlaşılır / başka özel istem) ham transkript hedefi için asıl kaynağı bul.
+      const resolveOrigin = (cur: Project, start: Source): Source => {
+        let node = start;
+        const visited = new Set<string>([node.id]);
+        while (node.clarifiedFrom || node.promptFrom) {
+          const parentId = node.clarifiedFrom ?? node.promptFrom!;
+          if (visited.has(parentId)) break;
+          const parent = cur.sources.find((x) => x.id === parentId);
+          if (!parent) break;
+          visited.add(parent.id);
+          node = parent;
+        }
+        return node;
+      };
+
+      if (opts.target === "raw") {
+        const origin = resolveOrigin(p, src);
+        const mixedOrigin = isMixedSource(origin) || isMixedSource(src);
+        if (mixedOrigin) {
+          const refs = origin.mixedFrom?.length
+            ? origin.mixedFrom
+            : src.mixedFrom?.length
+              ? src.mixedFrom
+              : rawSourcesOf(p).map((s, i) => ({ sourceId: s.id, tag: `V${i + 1}` }));
+          const multiInputs: MultiPromptSource[] = [];
+          const actualRefs: { sourceId: string; tag: string }[] = [];
+          for (const ref of refs) {
+            const rawSrc = p.sources.find((x) => x.id === ref.sourceId);
+            if (!rawSrc) continue;
+            const text = rawSrc.transcriptRaw.trim() || (rawSrc.segments.length ? segmentsToMarkdown(rawSrc.segments) : "");
+            if (!text) continue;
+            const tag = `V${multiInputs.length + 1}`;
+            actualRefs.push({ sourceId: rawSrc.id, tag });
+            multiInputs.push({
+              tag,
+              title: rawSrc.title.trim() || sourceLabel(rawSrc, p.sources.indexOf(rawSrc)),
+              transcript: text,
+            });
+          }
+          if (!multiInputs.length) {
+            toast("Çoklu kaynaklar için ham transkript bulunamadı", "error");
+            return;
+          }
+          const payload = buildCustomRawMultiMessage(multiInputs);
+          const sMap = sourceTagMap(actualRefs);
+          let targetId = "";
+          await updateProject(p.id, (cur) => {
+            const reusable =
+              src.promptTarget === "raw" && opts.savedPromptId && src.promptId === opts.savedPromptId
+                ? src
+                : opts.savedPromptId
+                  ? cur.sources.find((s) => s.promptFrom === origin.id && s.promptId === opts.savedPromptId && s.promptTarget === "raw")
+                  : undefined;
+            if (reusable) {
+              targetId = reusable.id;
+              const q = patchSource(cur, reusable.id, (s) => ({
+                ...s,
+                title: `${labelPrefix} · ${sourceLabel(origin, Math.max(0, cur.sources.indexOf(origin)))}`,
+                mixedFrom: actualRefs,
+                promptText,
+                promptTarget: "raw",
+                ...(opts.savedPromptId ? { promptId: opts.savedPromptId } : {}),
+              }));
+              return { ...q, activeSourceId: reusable.id };
+            }
+            const baseName = sourceLabel(origin, Math.max(0, cur.sources.indexOf(origin)));
+            const next: Source = {
+              ...makeMixedSource(actualRefs, `${labelPrefix} · ${baseName}`),
+              promptFrom: origin.id,
+              ...(opts.savedPromptId ? { promptId: opts.savedPromptId } : {}),
+              promptText,
+              promptTarget: "raw",
+            };
+            targetId = next.id;
+            return addSource(cur, next);
+          });
+          if (!targetId) return;
+          await run(p.id, targetId, payload, {
+            label: `${labelPrefix} (Ham · ${multiInputs.length} video)`,
+            kind: "customRaw",
+            customPrompt: promptText,
+            sourceMap: sMap,
+            multi: true,
+          });
+          return;
+        }
+
+        const rawText = origin.transcriptRaw.trim() || src.transcriptRaw.trim();
+        if (!rawText) {
+          toast("Bu kaynakta ham transkript bulunamadı", "error");
+          return;
+        }
+        let targetId = "";
+        await updateProject(p.id, (cur) => {
+          const reusable =
+            src.promptTarget === "raw" && opts.savedPromptId && src.promptId === opts.savedPromptId
+              ? src
+              : opts.savedPromptId
+                ? cur.sources.find((s) => s.promptFrom === origin.id && s.promptId === opts.savedPromptId && s.promptTarget === "raw")
+                : undefined;
+          const baseName = sourceLabel(origin, Math.max(0, cur.sources.indexOf(origin)));
+          if (reusable) {
+            targetId = reusable.id;
+            const q = patchSource(cur, reusable.id, (s) => ({
+              ...s,
+              title: `${labelPrefix} · ${baseName}`,
+              url: origin.url,
+              transcriptRaw: rawText,
+              chaptersTr: s.chaptersTr ?? origin.chaptersTr,
+              promptText,
+              promptTarget: "raw",
+              ...(opts.savedPromptId ? { promptId: opts.savedPromptId } : {}),
+            }));
+            return { ...q, activeSourceId: reusable.id };
+          }
+          const next: Source = {
+            ...makeSource(origin.url, `${labelPrefix} · ${baseName}`),
+            transcriptRaw: rawText,
+            chaptersTr: origin.chaptersTr,
+            promptFrom: origin.id,
+            ...(opts.savedPromptId ? { promptId: opts.savedPromptId } : {}),
+            promptText,
+            promptTarget: "raw",
+          };
+          targetId = next.id;
+          return addSource(cur, next);
+        });
+        if (!targetId) return;
+        await run(p.id, targetId, rawText, {
+          label: `${labelPrefix} (Ham)`,
+          kind: "customRaw",
+          customPrompt: promptText,
+        });
+        return;
+      }
+
+      // target === "processed": aktif sekmedeki işlenmiş metin üzerine çalışır ve sonucu ayrı sekmede açar.
+      if (!src.segments.length) {
+        toast("İşlenmiş metin üzerine çalıştırmak için önce metnin işlenmiş olması gerekir", "error");
+        return;
+      }
+      const md = segmentsToMarkdown(src.segments);
+      const isMulti = isMixedSource(src);
+      const sMap = isMulti ? sourceTagMap(src.mixedFrom) : undefined;
+      let targetId = "";
+      await updateProject(p.id, (cur) => {
+        const reusable =
+          src.promptTarget === "processed" && opts.savedPromptId && src.promptId === opts.savedPromptId
+            ? src
+            : opts.savedPromptId
+              ? cur.sources.find((s) => s.promptFrom === src.id && s.promptId === opts.savedPromptId && s.promptTarget === "processed")
+              : undefined;
+        const baseName = sourceLabel(src, Math.max(0, cur.sources.indexOf(src)));
+        if (reusable) {
+          targetId = reusable.id;
+          const q = patchSource(cur, reusable.id, (s) => ({
+            ...s,
+            url: src.url,
+            transcriptRaw: src.transcriptRaw,
+            chaptersTr: s.chaptersTr ?? src.chaptersTr,
+            mixedFrom: src.mixedFrom,
+            promptText,
+            promptTarget: "processed",
+            ...(opts.savedPromptId ? { promptId: opts.savedPromptId } : {}),
+          }));
+          return { ...q, activeSourceId: reusable.id };
+        }
+        const next: Source = {
+          ...makeSource(src.url, `${labelPrefix} · ${baseName}`),
+          transcriptRaw: src.transcriptRaw,
+          chaptersTr: src.chaptersTr,
+          promptFrom: src.id,
+          ...(opts.savedPromptId ? { promptId: opts.savedPromptId } : {}),
+          promptText,
+          promptTarget: "processed",
+          ...(src.mixedFrom?.length ? { mixedFrom: src.mixedFrom } : {}),
+        };
+        targetId = next.id;
+        return addSource(cur, next);
+      });
+      if (!targetId) return;
+      await run(p.id, targetId, md, {
+        label: `${labelPrefix} (İşlenmiş)`,
+        kind: "customProcessed",
+        customPrompt: promptText,
+        sourceMap: sMap,
+        multi: isMulti,
+      });
+    },
+    [projectRef, settingsRef, openSettings, toast, updateProject, run],
   );
 
   /** Etkin kaynağın altyazısını varsayılan istemle yeniden işler (altyazı yoksa bağlantıdan yeniden çeker). */
@@ -653,17 +889,34 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     const p = projectRef.current;
     if (!p) return;
     const src = activeSource(p);
-    if (isMixedSource(src) && !src.clarifiedFrom) {
-      void synthesizeProject(src.id);
+    if (src.clarifiedFrom) {
+      const parent = p.sources.find((s) => s.id === src.clarifiedFrom);
+      if (parent?.segments.length) {
+        void clarifyRef.current(p.id, parent.id, true);
+        return;
+      }
+      if (src.segments.length) {
+        void clarifyRef.current(p.id, src.id, true);
+        return;
+      }
+    }
+    if (src.promptFrom && src.promptText) {
+      const saved = src.promptId ? settingsRef.current.savedPrompts.find((sp) => sp.id === src.promptId) : undefined;
+      void runCustomPrompt({
+        name: saved?.name ?? src.title.split(" · ")[0],
+        prompt: saved?.prompt ?? src.promptText,
+        target: saved?.target ?? src.promptTarget ?? "processed",
+        savedPromptId: saved?.id ?? src.promptId,
+      });
       return;
     }
-    if (src.clarifiedFrom && isMixedSource(src)) {
-      void clarifyRef.current(p.id, src.clarifiedFrom, true);
+    if (isMixedSource(src)) {
+      void synthesizeProject(src.id);
       return;
     }
     if (src.transcriptRaw) runActive(src.id, src.transcriptRaw, { label: "Varsayılan istem" });
     else if (src.url.trim()) fetchForSource(src.id, src.url.trim());
-  }, [projectRef, runActive, fetchForSource, synthesizeProject]);
+  }, [projectRef, settingsRef, runActive, fetchForSource, synthesizeProject, runCustomPrompt]);
 
   /**
    * "Daha anlaşılır hale getir": kaynağın işlenmiş metnini, konuyu bilmeyen biri için sadeleştirir.
@@ -724,7 +977,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     const src = activeSource(p);
     if (!src.segments.length) return;
     const cfg = settingsRef.current;
-    if (!aiReady(cfg)) {
+    if (!aiReady(cfg, "clarify")) {
       setProc({ ...IDLE, sourceId: src.id, projectId: p.id, error: `${aiNotReadyMsg(cfg)}.` });
       openSettings();
       return;
@@ -739,7 +992,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       const src = activeSource(p);
       if (!src.segments.length) return;
       const cfg = settingsRef.current;
-      if (!aiReady(cfg)) { openSettings(); return; }
+      if (!aiReady(cfg, "customPrompt")) { openSettings(); return; }
       const sMap = isMixedSource(src) ? sourceTagMap(src.mixedFrom) : undefined;
       const multiSources = isMixedSource(src)
         ? (src.mixedFrom ?? [])
@@ -754,7 +1007,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       multiResumeRef.current = null;
       setProc({ ...IDLE, running: true, phase: "ai", progress: { done: 0, total: 1 }, sourceId: src.id, projectId: p.id });
       const handle = streamChat({
-        ai: cfg, model: mainModel(cfg), temperature: cfg.temperature,
+        ai: cfg, model: modelForTask(cfg, "customPrompt"), temperature: cfg.temperature,
         system: EDIT_SYSTEM_PROMPT,
         user: buildEditMessage(segmentsToMarkdown(src.segments), src.transcriptRaw, prompt, multiSources),
         onText: () => {},
@@ -839,12 +1092,30 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     (urls: string[], title?: string) => {
       const p = projectRef.current;
       if (!p || !urls.length) return;
-      if (urls.length === 1) return addSourceFromUrl(urls[0], title);
-      const created = urls.map((u) => makeSource(u, ""));
       const existingRaws = rawSourcesOf(p).filter((s) => s.url.trim() || s.transcriptRaw.trim() || s.segments.length > 0);
+      const existingIds = new Set(existingRaws.map((s) => videoIdOf(s.url)).filter((v): v is string => !!v));
+      const existingUrls = new Set(existingRaws.map((s) => s.url.trim()).filter(Boolean));
+      const freshUrls = urls
+        .map((u) => u.trim())
+        .filter((u) => {
+          if (!u) return false;
+          const vid = videoIdOf(u);
+          if (vid && existingIds.has(vid)) return false;
+          if (existingUrls.has(u)) return false;
+          if (vid) existingIds.add(vid);
+          existingUrls.add(u);
+          return true;
+        });
+      if (!freshUrls.length) {
+        toast("Bu video(lar) projede zaten ekli", "info");
+        return;
+      }
+      if (freshUrls.length === 1 && existingRaws.length === 0) return addSourceFromUrl(freshUrls[0], title);
+      if (freshUrls.length === 1 && !p.sources.some((s) => isMixedSource(s))) return addSourceFromUrl(freshUrls[0], title);
+      const created = freshUrls.map((u) => makeSource(u, ""));
       const allSources = [...existingRaws, ...created];
       const refs = allSources.map((s, i) => ({ sourceId: s.id, tag: `V${i + 1}` }));
-      const existingMix = p.sources.find((s) => isMixedSource(s) && !s.clarifiedFrom);
+      const existingMix = p.sources.find((s) => isMixedSource(s) && !isDerivedSource(s));
       const mix = existingMix ? { ...existingMix, mixedFrom: refs } : makeMixedSource(refs, "Birleşik Script");
       mutate((cur) => {
         const nextSources = existingMix
@@ -859,10 +1130,10 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         fetchMultiForProject(p.id, mix.id, toFetch, title);
       } else {
         // Bazı kaynakların altyazısı zaten hazırsa eksik olanları çekip tümünü sentezle.
-        void synthesizeProject(mix.id);
+        void synthesizeProject(mix.id, title);
       }
     },
-    [projectRef, addSourceFromUrl, mutate, fetchMultiForProject, synthesizeProject],
+    [projectRef, addSourceFromUrl, mutate, fetchMultiForProject, synthesizeProject, toast],
   );
 
   /** Yapıştırılan metni AI'a göndermeden, olduğu gibi kaynağın metni yapar; proje adı yoksa başlığı alır. */
@@ -985,6 +1256,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     resume,
     reprocess,
     customRun,
+    runCustomPrompt,
     clarify,
     editText,
     fetchActive,

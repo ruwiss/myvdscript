@@ -42,6 +42,7 @@ interface Props {
   /** Ses → yazı motoru hazır mı (Groq anahtarı ya da yerel model). */
   sttOk: boolean;
   onOpenSettings: () => void;
+  onSelectSource?: (sourceId: string) => void;
   onDoc: (doc: any) => void;
   onTimed: (doc: TimedDoc) => void;
   onPatchTimed: (fn: (d: TimedDoc) => TimedDoc) => void;
@@ -62,7 +63,7 @@ const looksLikeMarkdown = (t: string) =>
 const UNDO_WINDOW_MS = 30_000;
 const MEDIA_EXTENSIONS = ["mp3", "m4a", "wav", "ogg", "flac", "aac", "opus", "wma", "mpeg", "mpga", "mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "flv", "ts"];
 
-export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings, onDoc, onTimed, onPatchTimed, onPatchTakes, onPatchPronunciations, onMeta, onToast, registerGetDoc, onCopy, onCount, searchRequest }: Props) {
+export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings, onSelectSource, onDoc, onTimed, onPatchTimed, onPatchTakes, onPatchPronunciations, onMeta, onToast, registerGetDoc, onCopy, onCount, searchRequest }: Props) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   // Seçim balonu: dinle (kısa seçimlerde) ve AI notuna çevir/notu kaldır
   const [pick, setPick] = useState<{ text: string; x: number; y: number; speak: boolean; note: boolean } | null>(null);
@@ -255,7 +256,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
   const runReview = async () => {
     const ed = editorRef.current;
     if (!ed || reviewRef.current) return;
-    if (!aiReady(settings)) {
+    if (!aiReady(settings, "clarityReview")) {
       onToast(`AI anlaşılırlık kontrolü için: ${aiNotReadyMsg(settings).toLocaleLowerCase("tr")}`, "error");
       onOpenSettings();
       return;
@@ -355,7 +356,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
 
   /** Zamanlı metni AI'a zamanlarıyla gönderir; yanlış kelime önerilerini belgeye ekler. */
   const runCheck = async (doc: TimedDoc) => {
-    if (!aiReady(settings)) {
+    if (!aiReady(settings, "wordCheck")) {
       onToast(`AI kelime kontrolü için: ${aiNotReadyMsg(settings).toLocaleLowerCase("tr")}`, "error");
       return;
     }
@@ -388,7 +389,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
     const meta = project.imageMeta;
     const r = placeScriptItems(doc, editorDoc, meta);
     const placed = r.images + r.notes;
-    const willRefine = r.approx.length > 0 && aiReady(settings);
+    const willRefine = r.approx.length > 0 && aiReady(settings, "wordCheck");
     const what = [r.images ? `${r.images} resim` : "", r.notes ? `${r.notes} not` : ""].filter(Boolean).join(" ve ");
     const summary = !placed
       ? ""
@@ -674,6 +675,7 @@ export function RightPane({ project, tab, onTab, settings, sttOk, onOpenSettings
         onToTimed={voiceToTimed}
         onInsertText={insertParagraphs}
         onOpenSettings={onOpenSettings}
+        onSelectSource={onSelectSource}
         onToast={onToast}
         searchQuery={search.state.open && voiceTab ? search.state.query : ""}
         searchActiveIndex={rightActiveHit}

@@ -5,7 +5,7 @@ import { buildChapterMessage, CHAPTER_PROMPT, parseChapterTitles, sameTitles } f
 import { translatedSentenceAt } from "../lib/segmentParser";
 import type { Segment, Settings } from "../lib/types";
 import { attachFrame, getVideoState, pauseVideo, playAt, resumeVideo, seekTo, setRate, setVolume, subscribeVideo, toggleMute, videoIdOf } from "../lib/youtube";
-import { activeCli, aiReady, insightModelOf } from "../lib/ai";
+import { activeCli, aiReady, modelForTask } from "../lib/ai";
 import { FrameViewer } from "./FrameViewer";
 import { claimKeys } from "../lib/keyScope";
 
@@ -140,6 +140,8 @@ interface Props {
   origLang: string;
   /** Çevrilmiş bölümler (cümle zaman işaretleriyle); altyazı kutusunda Türkçe göstermek için. */
   segments: Segment[];
+  /** Çoklu video birleşik scriptinde bu videoya ait cümleleri seçmek için kaynak kimliği. */
+  videoSourceId?: string;
   /** Kayıtlı bölüm başlığı çevirisi ve kaydetme. */
   chaptersTr?: { src: string[]; tr: string[] };
   onChaptersTr: (v: { src: string[]; tr: string[] }) => void;
@@ -148,7 +150,7 @@ interface Props {
 }
 
 /** Orta panel: gömülü YouTube videosu, oynatma kontrolleri, canlı altyazı, bölümler ve video bilgisi. */
-export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segments, chaptersTr, onChaptersTr, settings, onToast }: Props) {
+export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segments, videoSourceId, chaptersTr, onChaptersTr, settings, onToast }: Props) {
   const id = videoIdOf(url);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [meta, setMeta] = useState<Meta | null>(id ? metaCache.get(id) ?? null : null);
@@ -210,13 +212,14 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
   const trTitles = sameTitles(chaptersTr?.src, chapterTitles) ? chaptersTr!.tr : null;
   const onChTrRef = useRef(onChaptersTr);
   onChTrRef.current = onChaptersTr;
+  const chaptersModel = modelForTask(settings, "chapters");
   useEffect(() => {
-    if (!chapterTitles.length || trTitles || !aiReady(settings)) return;
+    if (!chapterTitles.length || trTitles || !aiReady(settings, "chapters")) return;
     let alive = true;
     setChTrBusy(true);
     const h = streamChat({
       ai: settings,
-      model: insightModelOf(settings),
+      model: chaptersModel,
       system: CHAPTER_PROMPT,
       user: buildChapterMessage(chapterTitles),
       temperature: 0.2,
@@ -233,7 +236,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
       h.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapterTitles, !!trTitles, aiReady(settings), insightModelOf(settings), settings.aiProvider, settings.baseUrl, activeCli(settings)?.command]);
+  }, [chapterTitles, !!trTitles, aiReady(settings, "chapters"), chaptersModel, settings.aiProvider, settings.baseUrl, activeCli(settings)?.command]);
 
   // Tam ekran: video kutusu pencereyi kaplar ve pencere de tam ekran olur (iframe yeniden yüklenmez).
   useEffect(() => {
@@ -350,7 +353,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
   const liveCue = !ready || (!playing && time <= 0)
     ? ""
     : showTr
-      ? translatedSentenceAt(segments, time + 0.3)
+      ? translatedSentenceAt(segments, time + 0.3, videoSourceId)
       : (cues.filter((c) => c.t <= time + 0.5).pop()?.text ?? "");
   const cue = playing ? liveCue : "";
   const origTag = (origLang.split("-")[0] || "EN").toUpperCase().slice(0, 3);

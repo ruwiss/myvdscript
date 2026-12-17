@@ -239,5 +239,15 @@ describe("çoklu video birleştirme kaynakları", () => {
       { url: "https://youtu.be/aaaaaaaaaaa", title: "Video 1" },
       { url: "https://youtu.be/bbbbbbbbbbb", title: "Video 2" },
     ]);
+
+    // Özel istem sekmesi (promptFrom) ana sayfada veya rawSourcesOf'ta ayrı video sayılmaz.
+    const customTab = { ...makeSource("https://youtu.be/aaaaaaaaaaa", "Özet · Video 1", 5, "cp"), promptFrom: "s1", promptText: "Özetle", promptTarget: "raw" as const };
+    const p2 = { ...p, sources: [...p.sources, customTab] };
+    expect(rawSourcesOf(p2).map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(metaOf(p2, 11).sources).toHaveLength(2);
+
+    // Kaynak silindiğinde mixedFrom içindeki referans da temizlenir.
+    const afterRemove = removeSource(p2, "s2");
+    expect(afterRemove.sources.find((s) => s.id === "mix")?.mixedFrom).toEqual([{ sourceId: "s1", tag: "V1" }]);
   });
 });

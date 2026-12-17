@@ -157,7 +157,7 @@ export function sentenceAtTime(
   let bestT = -1;
   for (let k = 0; k < marks.length; k++) {
     const m = marks[k];
-    if (sourceId && m.sourceId && m.sourceId !== sourceId) continue;
+    if (sourceId && m.sourceId !== sourceId) continue;
     if (m.t <= time && m.t >= bestT) {
       bestT = m.t;
       i = k;

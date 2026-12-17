@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { streamChat } from "../lib/api";
-import { activeCli, aiNotReadyMsg, aiReady, insightModelOf } from "../lib/ai";
+import { activeCli, aiNotReadyMsg, aiReady, modelForTask } from "../lib/ai";
 import { buildChatSystem, buildExplainChatPrompt, chatHistory, chatUserText, EXPLAIN_USER_LABEL } from "../lib/chat";
-import { DEFAULT_INSIGHT_PROMPT } from "../lib/prompts";
+import { DEFAULT_INSIGHT_PROMPT, type MultiPromptSource } from "../lib/prompts";
 import type { ChatMessage, Segment, Settings } from "../lib/types";
 import { Markdown } from "./Markdown";
 
@@ -24,6 +24,10 @@ interface Props {
   models: string[];
   /** Çoklu video birleşik scripti için kaynak video listesi (V1, V2…). */
   sourceLegend?: { tag: string; title: string }[];
+  /** Çoklu video kaynaklarının ham altyazıları (sorularda ayrıntı doğrulama ve karşılaştırma için). */
+  rawSources?: MultiPromptSource[];
+  /** İşlenmiş bölümü olmayan ham kaynaklarda bağlam olarak kullanılan ham altyazı. */
+  rawTranscript?: string;
   /** Soldaki panelde "Açıkla" tıklanınca sohbete doğrudan gönderilecek istek. */
   explainRequest?: ChatExplainRequest | null;
   onConsumeExplain?: (id: number) => void;
@@ -43,6 +47,8 @@ export function ChatPanel({
   settings,
   models,
   sourceLegend,
+  rawSources,
+  rawTranscript,
   explainRequest,
   onConsumeExplain,
   focusTick,
@@ -50,12 +56,12 @@ export function ChatPanel({
   onClose,
   onToast,
 }: Props) {
-  const fallback = insightModelOf(settings);
+  const fallback = modelForTask(settings, "chat");
   // API ve her CLI profili için seçilen sohbet modeli ayrı hatırlanır.
   const cli = activeCli(settings);
   const modelKey = cli ? `${MODEL_KEY}:${cli.id}` : MODEL_KEY;
   const [model, setModel] = useState(() => localStorage.getItem(modelKey) || fallback);
-  useEffect(() => setModel(localStorage.getItem(modelKey) || fallback), [modelKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setModel(localStorage.getItem(modelKey) || fallback), [modelKey, fallback]);
   const [input, setInput] = useState("");
   const [live, setLive] = useState<{ text: string; error?: string } | null>(null);
   const runRef = useRef<{ cancel: () => void } | null>(null);
@@ -139,14 +145,14 @@ export function ChatPanel({
   /** `before` önceki mesajlar, `ask` cevaplanacak kullanıcı mesajı (listede zaten var). */
   const run = (before: ChatMessage[], ask: ChatMessage, userOverride?: string) => {
     const useModel = model || fallback;
-    if (!aiReady(settings)) return onToast(aiNotReadyMsg(settings), "error");
+    if (!aiReady(settings, "chat")) return onToast(aiNotReadyMsg(settings), "error");
     runRef.current?.cancel();
     stickRef.current = true;
     jumpRef.current = true;
     const h = streamChat({
       ai: settings,
       model: useModel,
-      system: buildChatSystem(title, segments, sourceLegend),
+      system: buildChatSystem(title, segments, sourceLegend, { rawSources, rawTranscript }),
       history: chatHistory(before),
       user: userOverride ?? explainPromptsRef.current.get(ask.id) ?? chatUserText(ask),
       temperature: settings.temperature,
@@ -178,7 +184,7 @@ export function ChatPanel({
     if (existing?.reqId === explainRequest.id && existing.running) return;
 
     const s = settingsRef.current;
-    if (!aiReady(s)) {
+    if (!aiReady(s, "chat")) {
       onConsumeExplainRef.current?.(explainRequest.id);
       onToastRef.current(aiNotReadyMsg(s), "error");
       return;
