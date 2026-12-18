@@ -1395,7 +1395,7 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
 
         <Card title="Davranış">
           {!cliMode && range("temperature", "Sıcaklık", 0, 1.5, 0.05, (v) => v.toFixed(2), <span className="s-scale"><span>Tutarlı</span><span>Yaratıcı</span></span>)}
-          {range("chunkChars", "Parça boyutu", 2000, 20000, 500, (v) => `${v.toLocaleString("tr-TR")} karakter`, "Altyazı bu uzunlukta parçalar halinde işlenir. Büyük parça daha az istek, küçük parça daha az kesinti demektir.")}
+          {range("chunkChars", "Parça boyutu", 2000, 20000, 500, (v) => `${v.toLocaleString("tr-TR")} karakter`, "Özel istem ve anlaşılırlık işlemlerinde metin bu uzunlukta parçalar halinde işlenir. Bilgi çıkarımında parçalar en az 12.000 karakterdir.")}
         </Card>
       </>
     ),
@@ -1544,13 +1544,13 @@ export function SettingsDialog({ settings: s, initialSection = "ai", models, has
     ),
     prompts: (
       <>
-        <Card title="Yazım stilim" hint="Videoları kendi anlatım dilinizle yeniden yazın.">
+        <Card title="Yazım stilim" hint="Kayıtlı scriptleriniz yalnızca anlatım tarzınızı (hitap, ritim, geçişler) göstermek için kullanılır; içerik her zaman videodan çıkarılan bilgi taslağından gelir.">
           <Row label="Yazım stilimi kullan" desc="Yalnızca açıkken ve örnek dosya varsa kullanılır.">
             <Segmented value={s.styleEnabled ? "on" : "off"} options={[{ v: "off", label: "Kapalı" }, { v: "on", label: "Açık" }]} onChange={(v) => onChange({ styleEnabled: v === "on" })} />
           </Row>
           <StyleReferencesEditor items={s.styleReferences ?? []} onChange={(styleReferences) => onChange({ styleReferences })} />
         </Card>
-        <Card title="Metin işleme" hint="Altyazıyı konu konu düzenleyip Türkçe anlatıma çeviren ana talimat. Zaman işareti kuralı her parçaya ayrıca eklenir.">
+        <Card title="Senaryo yazımı" hint="İşlem iki aşamalıdır: altyazının zaman damgaları ve tekrarları temizlenir, 1. aşamada videodaki bilgiler madde madde Türkçe taslağa çıkarılır, 2. aşamada yalnızca bu taslaktan sıfırdan senaryo yazılır. Buradaki talimat 2. aşamanın (senaryo yazımı) talimatıdır.">
           {promptBox("systemPrompt", 14)}
           <Row label="Otomatik anlaşılır sürüm" desc="AI metni gelince, konuyu bilmeyen biri için sadeleştirilmiş hali de “Anlaşılır · …” sekmesine otomatik üretilir. Mevcut metin değişmez.">
             <Segmented value={s.autoClarify ? "on" : "off"} options={[{ v: "on", label: "Açık" }, { v: "off", label: "Kapalı" }]} onChange={(v) => onChange({ autoClarify: v === "on" })} />

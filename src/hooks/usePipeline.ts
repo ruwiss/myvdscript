@@ -304,7 +304,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       setProc({
         running: true,
         phase: "plan",
-        progress: { done: 0, total: 2, label: `${inputs.length} video için kurgu planlanıyor…` },
+        progress: { done: 0, total: 2, label: `${inputs.length} videodan bilgi çıkarılıyor…` },
         error: null,
         live: [],
         sourceId: mixSourceId,

@@ -32,18 +32,23 @@ describe("stil dosyaları", () => {
     expect(prompt).toContain("ORTA");
     expect(prompt).toContain("SON");
     expect(prompt.length).toBeLessThan(STYLE_CONTEXT_CHARS + 4000);
-    expect(prompt).toContain("Özetleme, kısaltma veya genişletme");
+    expect(prompt).toContain("YALNIZCA anlatım tarzını göstermek içindir");
+    expect(prompt).toContain("içerik yalnızca verilen bilgi taslağından gelsin");
   });
-  it("her parçada aynı stil istemini kullanır ve kaynak metni korur", async () => {
+  it("stil örneklerini yalnızca 2. aşamada (senaryo yazımı) kullanır; 1. aşama temiz transkripti alır", async () => {
     const requests: { system: string; user: string }[] = [];
-    await processTranscript("[00:01] İlk cümle.\n[00:02] İkinci cümle.", { ...DEFAULT_SETTINGS, chunkChars: 20, styleEnabled: true, styleReferences: [ref] }, () => {}, () => {}, {
+    await processTranscript("[00:01] İlk cümle.\n[00:02] İkinci cümle.", { ...DEFAULT_SETTINGS, styleEnabled: true, styleReferences: [ref] }, () => {}, () => {}, {
       deps: { chat: (args) => {
         requests.push(args);
-        return { done: Promise.resolve("### [KONU: Test]\nMetin."), cancel: () => {} };
+        return { done: Promise.resolve(requests.length === 1 ? "## Ana fikirler\n- Bilgi" : "### [KONU: Test]\nMetin."), cancel: () => {} };
       } },
     }).promise;
-    expect(requests.length).toBeGreaterThan(1);
-    expect(requests.every((r) => r.system === requests[0].system && r.system.includes(ref.content))).toBe(true);
-    expect(requests[0].user).toContain("[00:01] İlk cümle.");
+    expect(requests).toHaveLength(2);
+    expect(requests[0].system).not.toContain(ref.content);
+    expect(requests[0].user).toContain("İlk cümle. İkinci cümle.");
+    expect(requests[0].user).not.toContain("[00:01]");
+    expect(requests[1].system).toContain(ref.content);
+    expect(requests[1].user).toContain("- Bilgi");
+    expect(requests[1].user).not.toContain("İlk cümle");
   });
 });

@@ -4,8 +4,12 @@ import {
   buildClarifyMessage,
   buildEditMessage,
   buildMultiDraftMessage,
+  buildExtractMessage,
   buildMultiOutlineMessage,
+  buildScriptMessage,
   DEFAULT_SYSTEM_PROMPT,
+  EXTRACT_SYSTEM_PROMPT,
+  joinDrafts,
   isLegacySystemPrompt,
   LEGACY_SYSTEM_PROMPT_HASHES,
   MULTI_OUTLINE_SYSTEM_PROMPT,
@@ -25,10 +29,31 @@ describe("AI metin düzenleme", () => {
   });
 });
 
-describe("varsayılan sistem istemi", () => {
-  it("özetleme yasağı ve doğal anlatım kuralını içerir", () => {
-    expect(DEFAULT_SYSTEM_PROMPT).toContain("ÖZETLEME");
-    expect(DEFAULT_SYSTEM_PROMPT).toContain("KELİMESİ KELİMESİNE ÇEVİRİ YAPMA");
+describe("iki aşamalı istemler", () => {
+  it("1. aşama yalnızca bilgi çıkarır, çeviri yaptırmaz ve madde madde taslak ister", () => {
+    expect(EXTRACT_SYSTEM_PROMPT).toContain("ÇEVİRMEK ya da yeniden yazmak DEĞİL");
+    for (const h of ["## Ana fikirler", "## Akış", "## Teknik detaylar", "## Örnekler"]) expect(EXTRACT_SYSTEM_PROMPT).toContain(h);
+  });
+  it("2. aşama (varsayılan istem) taslaktan sıfırdan doğal senaryo yazdırır", () => {
+    expect(DEFAULT_SYSTEM_PROMPT).toContain("BİLGİ TASLAĞI");
+    expect(DEFAULT_SYSTEM_PROMPT).toContain("SIFIRDAN YAZ");
+    expect(DEFAULT_SYSTEM_PROMPT).toContain("UYDURMA");
+    expect(DEFAULT_SYSTEM_PROMPT).toContain("### [KONU: kısa başlık]");
+  });
+  it("parça bilgisini ve başlığı 1. aşama mesajına ekler", () => {
+    expect(buildExtractMessage("metin", 0, 1)).toBe("Temizlenmiş transkript:\n\nmetin");
+    const m = buildExtractMessage("metin", 1, 3, "Başlık");
+    expect(m).toContain("Video başlığı: Başlık");
+    expect(m).toContain("2/3");
+  });
+  it("taslakları sırayla birleştirir; 2. aşama mesajı yalnızca taslağı içerir", () => {
+    expect(joinDrafts(["a", " ", "b"])).toBe("=== TASLAK BÖLÜMÜ 1/2 ===\na\n\n=== TASLAK BÖLÜMÜ 2/2 ===\nb");
+    expect(joinDrafts(["tek"])).toBe("tek");
+    expect(buildScriptMessage({ draft: "- madde" })).toContain("BİLGİ TASLAĞI:\n\n- madde");
+    const last = buildScriptMessage({ draft: "- x", partIndex: 1, partTotal: 2, previousTail: "önceki son" });
+    expect(last).toContain("2/2");
+    expect(last).toContain("yeniden giriş yapma");
+    expect(last).toContain("ÖNCEKİ PARÇANIN SONU");
   });
 });
 
@@ -45,7 +70,7 @@ describe("eski sistem istemi tespiti", () => {
     expect(LEGACY_SYSTEM_PROMPT_HASHES.has(hashString(DEFAULT_SYSTEM_PROMPT))).toBe(false);
     expect(isLegacySystemPrompt(DEFAULT_SYSTEM_PROMPT)).toBe(false);
     expect(isLegacySystemPrompt("kendi istemim")).toBe(false);
-    expect(LEGACY_SYSTEM_PROMPT_HASHES.size).toBe(4);
+    expect(LEGACY_SYSTEM_PROMPT_HASHES.size).toBe(5);
   });
 });
 

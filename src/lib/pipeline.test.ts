@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  EXTRACT_CHUNK_CHARS,
+  extractChunks,
+  groupDrafts,
   MultiPipelineError,
   PipelineError,
   processMultiVideo,
@@ -9,7 +12,7 @@ import {
   type MultiVideoInput,
   type PipelineDeps,
 } from "./pipeline";
-import { CLARIFY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, MULTI_OUTLINE_SYSTEM_PROMPT, MULTI_SYNTHESIS_SYSTEM_PROMPT } from "./prompts";
+import { CLARIFY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, EXTRACT_SYSTEM_PROMPT, MULTI_OUTLINE_SYSTEM_PROMPT, MULTI_SYNTHESIS_SYSTEM_PROMPT } from "./prompts";
 import { chunkByHeadings, chunkText } from "./segmentParser";
 import type { Settings } from "./types";
 
@@ -43,48 +46,84 @@ function fake(script: Array<() => Handle>) {
 const body = (i: number) => `### [KONU: K${i}]\n[00:0${i}] Metin ${i}.`;
 const noop = () => {};
 
-describe("işleme hattı: yeniden deneme", () => {
-  it("parçalama beklendiği gibi", () => {
+describe("işleme hattı: iki aşamalı akış", () => {
+  const draft = (i: number) => `## Ana fikirler\n- Taslak ${i}`;
+  // EXTRACT_CHUNK_CHARS'ı aşan, iki bilgi çıkarımı parçasına bölünen uzun altyazı.
+  const long = Array.from({ length: Math.ceil((EXTRACT_CHUNK_CHARS * 1.6) / 20) }, (_, i) => `[00:${String(i % 60).padStart(2, "0")}] Cumle ${i} bitti.`).join("\n");
+
+  it("parçalama: zaman damgaları temizlenip en az EXTRACT_CHUNK_CHARS'lık parçalara bölünür", () => {
     expect(chunkText(transcript, 20)).toHaveLength(4);
+    expect(extractChunks(transcript, 20)).toEqual(["Cumle 0 bitti. Cumle 1 bitti. Cumle 2 bitti. Cumle 3 bitti."]);
+    expect(extractChunks(long, 20)).toHaveLength(2);
   });
 
-  it("geçici hatada 2 sn ve 5 sn bekleyip aynı parçayı tekrar dener", async () => {
-    const f = fake([() => fail("ağ"), () => fail("ağ"), () => ok(body(0))]);
-    const segs = await processTranscript("[00:00] Tek parca.", settings, noop, noop, { deps: f.deps }).promise;
-    expect(f.sleeps).toEqual(RETRY_DELAYS);
-    expect(f.calls).toHaveLength(3);
+  it("önce temiz transkriptten taslak çıkarır, sonra yalnızca taslaktan senaryo yazar", async () => {
+    const reqs: { system: string; user: string }[] = [];
+    const labels: string[] = [];
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { system: string; user: string }) => {
+        reqs.push(o);
+        return ok(reqs.length === 1 ? draft(0) : body(0));
+      }) as PipelineDeps["chat"],
+    };
+    const segs = await processTranscript(transcript, settings, noop, (p) => labels.push(p.label ?? ""), { deps }).promise;
+    expect(reqs.map((r) => r.system)).toEqual([EXTRACT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT]);
+    expect(reqs[0].user).toContain("Cumle 0 bitti. Cumle 1 bitti.");
+    expect(reqs[0].user).not.toContain("[00:0");
+    expect(reqs[1].user).toContain("Taslak 0");
+    expect(reqs[1].user).not.toContain("Cumle");
+    expect(labels).toContain("Bilgi çıkarılıyor…");
+    expect(labels).toContain("Senaryo yazılıyor…");
     expect(segs[0].title).toBe("K0");
   });
 
-  it("iki yeniden denemeden sonra da başarısızsa PipelineError ile devam durumu döner", async () => {
-    const f = fake([() => ok(body(0)), () => fail("sunucu")]);
+  it("taslakları sırayı bozmadan senaryo yazım parçalarına gruplar", () => {
+    expect(groupDrafts(["a".repeat(8), "b".repeat(8), "c".repeat(3)], 12)).toEqual([["a".repeat(8)], ["b".repeat(8), "c".repeat(3)]]);
+    expect(groupDrafts(["x"])).toEqual([["x"]]);
+  });
+});
+
+describe("işleme hattı: yeniden deneme", () => {
+  it("geçici hatada 2 sn ve 5 sn bekleyip aynı isteği tekrar dener", async () => {
+    const f = fake([() => fail("ağ"), () => fail("ağ"), () => ok("- taslak"), () => ok(body(0))]);
+    const segs = await processTranscript("[00:00] Tek parca.", settings, noop, noop, { deps: f.deps }).promise;
+    expect(f.sleeps).toEqual(RETRY_DELAYS);
+    expect(f.calls).toHaveLength(4);
+    expect(segs[0].title).toBe("K0");
+  });
+
+  it("iki yeniden denemeden sonra da başarısızsa PipelineError ile devam durumu (taslaklar dahil) döner", async () => {
+    const f = fake([() => ok("- taslak"), () => fail("sunucu")]);
     const err = (await processTranscript(transcript, settings, noop, noop, { deps: f.deps }).promise.catch((e) => e)) as PipelineError;
     expect(err).toBeInstanceOf(PipelineError);
     expect(err.message).toBe("sunucu");
     expect(err.cancelled).toBe(false);
-    expect(err.resume.next).toBe(1);
-    expect(err.resume.acc).toContain("K0");
-    expect(err.partial[0].title).toBe("K0");
-    expect(f.calls).toHaveLength(1 + 3); // 1 başarılı + ilk deneme + 2 yeniden deneme
+    expect(err.resume.drafts).toEqual(["- taslak"]);
+    expect(err.resume.next).toBe(0);
+    expect(f.calls).toHaveLength(1 + 3); // 1 taslak + ilk deneme + 2 yeniden deneme
   });
 });
 
 describe("işleme hattı: devam etme", () => {
-  it("kaldığı parçadan devam eder; önceki çıktıyı korur, kayıtlı ayarları kullanır", async () => {
-    const first = fake([() => ok(body(0)), () => ok(body(1)), () => fail("x")]);
-    const err = (await processTranscript(transcript, settings, noop, noop, { deps: first.deps }).promise.catch((e) => e)) as PipelineError;
-    expect(err.resume.next).toBe(2);
+  const long = Array.from({ length: Math.ceil((EXTRACT_CHUNK_CHARS * 1.6) / 20) }, (_, i) => `[00:${String(i % 60).padStart(2, "0")}] Cumle ${i} bitti.`).join("\n");
+
+  it("tamamlanan taslak parçalarını tekrar istemeden kaldığı yerden devam eder", async () => {
+    const first = fake([() => ok("- D1"), () => fail("x")]);
+    const err = (await processTranscript(long, settings, noop, noop, { deps: first.deps }).promise.catch((e) => e)) as PipelineError;
+    expect(err.resume.drafts).toEqual(["- D1"]);
 
     const progress: number[] = [];
-    const second = fake([() => ok(body(2)), () => ok(body(3))]);
+    const second = fake([() => ok("- D2"), () => ok(body(1))]);
     const segs = await processTranscript("(yoksayılır)", { ...settings, model: "başka" }, noop, (p) => progress.push(p.done), {
       resume: err.resume,
       deps: second.deps,
     }).promise;
-    expect(second.calls).toHaveLength(2); // yalnız kalan 2 parça
-    expect(second.calls[0]).toContain("Cumle 2");
-    expect(segs.map((s) => s.title)).toEqual(["K0", "K1", "K2", "K3"]);
-    expect(progress).toEqual([2, 3, 4]);
+    expect(second.calls).toHaveLength(2); // yalnız 2. taslak parçası + senaryo
+    expect(second.calls[0]).toContain("2/2");
+    expect(second.calls[1]).toContain("- D1");
+    expect(second.calls[1]).toContain("- D2");
+    expect(segs.map((s) => s.title)).toEqual(["K1"]);
+    expect(progress[progress.length - 1]).toBe(3);
   });
 
   it("iptal edilince tekrar denemez; beklerken iptal anında sonuçlanır ve devam durumu verir", async () => {
@@ -101,6 +140,7 @@ describe("işleme hattı: devam etme", () => {
     expect(err.cancelled).toBe(true);
     expect(err.message).toBe("İptal edildi");
     expect(err.resume.next).toBe(0);
+    expect(err.resume.drafts).toEqual([]);
   });
 });
 
@@ -163,39 +203,48 @@ BÖLÜMLER:
 1. Çarpıcı Açılış | Kaynaklar: V1, V2 | Odak: Kanca ve zıtlık
 2. Derin Bakış | Kaynaklar: V1, V2 | Odak: Kanıtların harmanı`;
 
-  const draft = `### [KONU: Çarpıcı Açılış]
+  const script = `### [KONU: Çarpıcı Açılış]
 
-[V1 00:05] Birinci bilgi merakı açıyor. [V2 00:10] Tam burada karşı örnek geliyor.
+Birinci bilgi merakı açıyor. Tam burada karşı örnek geliyor.
 
 ### [KONU: Derin Bakış]
 
-[V2 00:35] Büyük sonuç her şeyi bağlıyor.`;
+Büyük sonuç her şeyi bağlıyor.`;
 
-  it("önce plan çıkarır, sonra tek akıcı script yazar ve [V1/V2] işaretlerini kaynak kimliklerine bağlar", async () => {
-    const systems: string[] = [];
-    const phases: MultiProgress["phase"][] = [];
-    let call = 0;
+  /** Önce her video için taslak, sonra plan, sonra senaryo döndüren sahte sohbet. */
+  const scripted = (rest: Array<() => Handle>) => {
+    const reqs: { system: string; user: string }[] = [];
     const deps: Partial<PipelineDeps> = {
-      chat: ((o: { system: string }) => {
-        systems.push(o.system);
-        return ok(call++ === 0 ? plan : draft);
+      chat: ((o: { system: string; user: string }) => {
+        reqs.push(o);
+        const i = reqs.length - 1;
+        if (i < inputs.length) return ok(`- ${inputs[i].tag} taslak bilgisi`);
+        return rest[Math.min(i - inputs.length, rest.length - 1)]();
       }) as PipelineDeps["chat"],
+      sleep: async () => {},
     };
+    return { reqs, deps };
+  };
 
-    const res = await processMultiVideo(inputs, settings, noop, (p) => phases.push(p.phase), { deps }).promise;
-    expect(systems[0]).toBe(MULTI_OUTLINE_SYSTEM_PROMPT);
-    expect(systems[1]).toBe(MULTI_SYNTHESIS_SYSTEM_PROMPT);
-    expect(phases).toEqual(["plan", "ai", "ai"]);
+  it("her videodan taslak çıkarır, planı ve senaryoyu yalnızca taslaklardan üretir", async () => {
+    const phases: MultiProgress["phase"][] = [];
+    const f = scripted([() => ok(plan), () => ok(script)]);
+    const res = await processMultiVideo(inputs, settings, noop, (p) => phases.push(p.phase), { deps: f.deps }).promise;
+    expect(f.reqs.map((r) => r.system)).toEqual([EXTRACT_SYSTEM_PROMPT, EXTRACT_SYSTEM_PROMPT, MULTI_OUTLINE_SYSTEM_PROMPT, MULTI_SYNTHESIS_SYSTEM_PROMPT]);
+    expect(f.reqs[0].user).toContain("Video başlığı: Birinci Video");
+    expect(f.reqs[0].user).toContain("Birinci bilgi. İkinci ayrıntı.");
+    expect(f.reqs[0].user).not.toContain("[00:05]");
+    for (const r of f.reqs.slice(2)) {
+      expect(r.user).toContain("V1 taslak bilgisi");
+      expect(r.user).toContain("V2 taslak bilgisi");
+      expect(r.user).not.toContain("Birinci bilgi");
+    }
+    expect(phases).toEqual(["plan", "plan", "plan", "ai", "ai"]);
     expect(res.suggestedTitle).toBe("İki Videonun Büyük Sentezi");
     expect(res.segments.map((s) => s.title)).toEqual(["Çarpıcı Açılış", "Derin Bakış"]);
-    expect(res.segments[0].marks).toEqual([
-      { para: 0, start: 0, t: 5, sourceTag: "V1", sourceId: "s1" },
-      { para: 0, start: 29, t: 10, sourceTag: "V2", sourceId: "s2" },
-    ]);
-    expect(res.segments[1].marks).toEqual([{ para: 0, start: 0, t: 35, sourceTag: "V2", sourceId: "s2" }]);
   });
 
-  it("çok uzun çoklu kaynakları tematik perdeler halinde yazar ve aşama 2 hatasında planı tekrarlamadan devam eder", async () => {
+  it("çok uzun taslakları tematik perdeler halinde yazar ve hata sonrası taslak/plan tekrarlamadan devam eder", async () => {
     const bigPlan = `BAŞLIK: Uzun Sentez
 KANCA: Kanca.
 BÖLÜMLER:
@@ -203,67 +252,44 @@ BÖLÜMLER:
 2. Zıtlık | Kaynaklar: V2 | Odak: Çatışma
 3. Kanıt | Kaynaklar: V1 | Odak: Veriler
 4. Final | Kaynaklar: V1, V2 | Odak: Ödül`;
-
-    const firstCalls: string[] = [];
-    let n = 0;
-    const firstDeps: Partial<PipelineDeps> = {
-      chat: ((o: { user: string }) => {
-        firstCalls.push(o.user);
-        if (n === 0) { n++; return ok(bigPlan); }
-        if (n === 1) { n++; return ok("### [KONU: Kanca]\n[V1 00:05] İlk perde.\n\n### [KONU: Zıtlık]\n[V2 00:10] Çatışma."); }
-        n++;
-        return fail("geçici kesinti");
-      }) as PipelineDeps["chat"],
-      sleep: async () => {},
-    };
-
+    const f = scripted([() => ok(bigPlan), () => ok("### [KONU: Kanca]\nİlk perde.\n\n### [KONU: Zıtlık]\nÇatışma."), () => fail("geçici kesinti")]);
     const err = (await processMultiVideo(inputs, settings, noop, noop, {
-      deps: firstDeps,
+      deps: f.deps,
       directMaxChars: 30, // 2 tematik perdeye zorla
     }).promise.catch((e) => e)) as MultiPipelineError;
 
     expect(err).toBeInstanceOf(MultiPipelineError);
     expect(err.resume.outline).toContain("Uzun Sentez");
+    expect(err.resume.drafts).toEqual({ V1: ["- V1 taslak bilgisi"], V2: ["- V2 taslak bilgisi"] });
     expect(err.resume.nextAct).toBe(1);
     expect(err.partial.map((s) => s.title)).toEqual(["Kanca", "Zıtlık"]);
-    expect(firstCalls).toHaveLength(1 + 1 + 3); // plan + perde 1 + perde 2 (1 + 2 retry)
+    expect(f.reqs).toHaveLength(2 + 1 + 1 + 3); // 2 taslak + plan + perde 1 + perde 2 (1 + 2 retry)
 
-    // Devam et: plan aşaması atlanır, yalnız 2. perde çalışır ve önceki kısmın sonu verilir.
     const resumeCalls: string[] = [];
     const secondDeps: Partial<PipelineDeps> = {
       chat: ((o: { user: string }) => {
         resumeCalls.push(o.user);
-        return ok("### [KONU: Kanıt]\n[V1 00:20] Veri.\n\n### [KONU: Final]\n[V2 00:35] Kapanış.");
+        return ok("### [KONU: Kanıt]\nVeri.\n\n### [KONU: Final]\nKapanış.");
       }) as PipelineDeps["chat"],
     };
-    const resumed = await processMultiVideo(inputs, settings, noop, noop, {
-      resume: err.resume,
-      deps: secondDeps,
-      directMaxChars: 30,
-    }).promise;
+    const resumed = await processMultiVideo(inputs, settings, noop, noop, { resume: err.resume, deps: secondDeps, directMaxChars: 30 }).promise;
     expect(resumeCalls).toHaveLength(1);
     expect(resumeCalls[0]).toContain("ÖNCEKİ KISMIN SONU");
     expect(resumeCalls[0]).toContain("2/2");
     expect(resumed.segments.map((s) => s.title)).toEqual(["Kanca", "Zıtlık", "Kanıt", "Final"]);
   });
 
-  it("kişisel yazım stili etkinse çoklu sentez üslup kuralını uygular", async () => {
-    const systems: string[] = [];
-    let c = 0;
+  it("kişisel yazım stili yalnızca senaryo yazımında uygulanır", async () => {
     const styled: Settings = {
       ...settings,
       styleEnabled: true,
       styleReferences: [{ id: "r1", name: "ornek.txt", content: "Selam millet, bugün ilginç bir şey konuşacağız.", enabled: true }],
     };
-    const deps: Partial<PipelineDeps> = {
-      chat: ((o: { system: string }) => {
-        systems.push(o.system);
-        return ok(c++ === 0 ? plan : draft);
-      }) as PipelineDeps["chat"],
-    };
-    await processMultiVideo(inputs, styled, noop, noop, { deps }).promise;
-    expect(systems[1]).toContain("ÇOKLU VİDEO SENTEZİNDE ÜSLUP");
-    expect(systems[1]).not.toContain("AYNI ANLATIM VE UZUNLUK");
+    const f = scripted([() => ok(plan), () => ok(script)]);
+    await processMultiVideo(inputs, styled, noop, noop, { deps: f.deps }).promise;
+    expect(f.reqs[0].system).not.toContain("Selam millet");
+    expect(f.reqs[3].system).toContain("ÇOKLU VİDEO SENTEZİNDE ÜSLUP");
+    expect(f.reqs[3].system).not.toContain("ÜSLUP ÖRNEKLERİ NASIL KULLANILIR");
   });
 
   it("çoklu video sentezi iptal edildiğinde MultiPipelineError(cancelled=true) fırlatır", async () => {
@@ -280,6 +306,7 @@ BÖLÜMLER:
     expect(err).toBeInstanceOf(MultiPipelineError);
     expect(err.cancelled).toBe(true);
     expect(err.resume.outline).toBe("");
+    expect(err.resume.drafts).toEqual({ V1: [] });
   });
 });
 

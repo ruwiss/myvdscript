@@ -6,10 +6,14 @@ import {
   buildCustomProcessedMessage,
   buildCustomProcessedSystemPrompt,
   buildCustomRawSystemPrompt,
+  buildExtractMessage,
   buildMultiDraftMessage,
   buildMultiOutlineMessage,
+  buildScriptMessage,
   CLARIFY_SYSTEM_PROMPT,
+  EXTRACT_SYSTEM_PROMPT,
   hasTimedMarks,
+  joinDrafts,
   MULTI_OUTLINE_SYSTEM_PROMPT,
   MULTI_SYNTHESIS_SYSTEM_PROMPT,
   parseOutlineSections,
@@ -18,6 +22,7 @@ import {
   type OutlineSection,
 } from "./prompts";
 import { chunkByHeadings, chunkText, parseSegments } from "./segmentParser";
+import { cleanTranscript } from "./transcriptClean";
 import { modelForTask } from "./ai";
 import type { Segment, Settings } from "./types";
 
@@ -32,10 +37,12 @@ export interface ResumeState {
   transcript: string;
   /** İşlemin başladığı andaki ayarlar (özel istemle birleştirilmiş sistem istemi, parça boyutu, model…). */
   settings: Settings;
-  /** Tamamlanan parçaların birleşik çıktısı. */
+  /** Tamamlanan parçaların birleşik çıktısı (iki aşamalı akışta: yazılan senaryo). */
   acc: string;
-  /** Sıradaki (başarısız olan) parçanın indeksi. */
+  /** Sıradaki (başarısız olan) parçanın indeksi (iki aşamalı akışta: sıradaki senaryo yazım parçası). */
   next: number;
+  /** İki aşamalı akışta 1. aşamanın (bilgi çıkarımı) tamamlanan parça taslakları. */
+  drafts?: string[];
   /** İşlem türü: altyazıdan metin üretme, anlaşılır hale getirme veya özel istem (ham / işlenmiş). */
   kind?: ProcessKind;
   /** Özel istem modlarında (`customRaw` / `customProcessed`) kullanıcının girdiği istem metni. */
@@ -47,7 +54,7 @@ export interface ResumeState {
 }
 
 /**
- * - "transcript": ham altyazı + varsayılan sistem istemi
+ * - "transcript": iki aşamalı akış — altyazı temizlenir, 1) bilgi taslağı çıkarılır, 2) taslaktan senaryo yazılır
  * - "clarify": `### [KONU: …]` biçimli işlenmiş metin + anlaşılırlık istemi
  * - "customRaw": ham altyazı + kullanıcının özel istemi (sistem istemi yerine)
  * - "customProcessed": mevcut işlenmiş metin + kullanıcının özel istemi
@@ -80,6 +87,34 @@ export interface PipelineDeps {
 export const RETRY_DELAYS = [2000, 5000];
 
 const CANCEL_MSG = "İptal edildi";
+
+/** 1. aşamada (bilgi çıkarımı) bir istekte gönderilecek en az transkript uzunluğu (karakter). */
+export const EXTRACT_CHUNK_CHARS = 12_000;
+/** 2. aşamada (senaryo yazımı) tek istekte verilecek en fazla taslak uzunluğu; aşılırsa senaryo parça parça yazılır. */
+export const SCRIPT_PART_CHARS = 12_000;
+
+/** Temizlenmiş transkripti 1. aşama parçalarına böler. */
+export function extractChunks(transcript: string, chunkChars: number): string[] {
+  return chunkText(cleanTranscript(transcript), Math.max(chunkChars, EXTRACT_CHUNK_CHARS));
+}
+
+/** 1. aşama taslaklarını sırayı bozmadan, her biri `max` karakteri aşmayan senaryo yazım parçalarına gruplar. */
+export function groupDrafts(drafts: string[], max = SCRIPT_PART_CHARS): string[][] {
+  const groups: string[][] = [];
+  let cur: string[] = [];
+  let len = 0;
+  for (const d of drafts) {
+    if (cur.length && len + d.length > max) {
+      groups.push(cur);
+      cur = [];
+      len = 0;
+    }
+    cur.push(d);
+    len += d.length;
+  }
+  if (cur.length) groups.push(cur);
+  return groups;
+}
 
 const realDeps: PipelineDeps = {
   chat: streamChat,
@@ -122,13 +157,97 @@ export function processTranscript(
   let cancelled = false;
   let wake: (() => void) | null = null;
 
+  /** Geçici hatalarda 2 sn / 5 sn bekleyerek iki kez yeniden dener; iptal edilirse hemen çıkar. */
+  const callWithRetry = async (req: { system: string; user: string; task: Parameters<typeof modelForTask>[1]; onText?: (full: string) => void; onRetryReset?: () => void }) => {
+    const cfg = state.settings;
+    for (let attempt = 0; ; attempt++) {
+      if (cancelled) throw new Error(CANCEL_MSG);
+      try {
+        current = deps.chat({
+          ai: cfg,
+          model: modelForTask(cfg, req.task),
+          system: req.system,
+          user: req.user,
+          temperature: cfg.temperature,
+          onText: req.onText,
+        });
+        return await current.done;
+      } catch (e: any) {
+        if (cancelled || e?.message === CANCEL_MSG) throw new Error(CANCEL_MSG);
+        if (attempt >= RETRY_DELAYS.length) throw e;
+        req.onRetryReset?.();
+        await new Promise<void>((res) => {
+          wake = res;
+          deps.sleep(RETRY_DELAYS[attempt]).then(res);
+        });
+        wake = null;
+      }
+    }
+  };
+
+  /**
+   * İki aşamalı akış:
+   * 0) Altyazıdaki zaman damgaları ve tekrar eden satırlar temizlenir.
+   * 1) Bilgi çıkarımı: temiz transkript parça parça modele verilir, madde madde Türkçe taslak alınır (çeviri yok).
+   * 2) Senaryo yazımı: modele YALNIZCA bu taslak verilir; kayıtlı üslup örneklerine göre sıfırdan senaryo yazılır.
+   */
+  const runTwoStage = async (): Promise<Segment[]> => {
+    const cfg = state.settings;
+    const chunks = extractChunks(state.transcript, cfg.chunkChars);
+    const drafts = (state.drafts = [...(state.drafts ?? [])]);
+    const totalOf = (parts: number) => chunks.length + parts;
+    try {
+      // 1. aşama: bilgi çıkarımı (devam etmede tamamlanan parçalar atlanır).
+      for (let i = drafts.length; i < chunks.length; i++) {
+        const label = chunks.length > 1 ? `Bilgi çıkarılıyor (${i + 1}/${chunks.length})…` : "Bilgi çıkarılıyor…";
+        onProgress({ done: i, total: totalOf(1), label });
+        const out = await callWithRetry({ system: EXTRACT_SYSTEM_PROMPT, user: buildExtractMessage(chunks[i], i, chunks.length), task: "transcript" });
+        drafts.push(out.trim());
+      }
+
+      // 2. aşama: yalnızca taslaktan senaryo yazımı.
+      const groups = groupDrafts(drafts);
+      const system = buildStyleSystemPrompt(cfg.systemPrompt, cfg.styleReferences, cfg.styleEnabled);
+      if (state.acc) onSegments(parseSegments(state.acc));
+      for (let g = state.next; g < groups.length; g++) {
+        const label = groups.length > 1 ? `Senaryo yazılıyor (${g + 1}/${groups.length})…` : "Senaryo yazılıyor…";
+        onProgress({ done: chunks.length + g, total: totalOf(groups.length), label });
+        const base = state.acc ? state.acc + "\n\n" : "";
+        const out = await callWithRetry({
+          system,
+          user: buildScriptMessage({
+            draft: groups.length > 1 ? joinDrafts(groups[g]) : joinDrafts(drafts),
+            partIndex: g,
+            partTotal: groups.length,
+            previousTail: state.acc ? state.acc.slice(-1200) : undefined,
+          }),
+          task: "transcript",
+          onText: (full) => onSegments(parseSegments(base + full)),
+          onRetryReset: () => onSegments(parseSegments(state.acc)),
+        });
+        state.acc = base + out.trim();
+        state.next = g + 1;
+        onSegments(parseSegments(state.acc));
+        onProgress({ done: chunks.length + g + 1, total: totalOf(groups.length), label });
+      }
+      return parseSegments(state.acc);
+    } catch (e: any) {
+      const isCancel = cancelled || e?.message === CANCEL_MSG;
+      throw new PipelineError(isCancel ? CANCEL_MSG : String(e?.message ?? e), isCancel, parseSegments(state.acc), {
+        ...state,
+        drafts: [...(state.drafts ?? [])],
+      });
+    }
+  };
+
   const promise = (async () => {
     const cfg = state.settings;
     const kind: ProcessKind = state.kind ?? "transcript";
+    if (kind === "transcript") return runTwoStage();
     const clarify = kind === "clarify";
     const customRaw = kind === "customRaw";
     const customProcessed = kind === "customProcessed";
-    const task = clarify ? "clarify" : customRaw || customProcessed ? "customPrompt" : "transcript";
+    const task = clarify ? "clarify" : "customPrompt";
     const system = clarify
       ? CLARIFY_SYSTEM_PROMPT
       : customRaw
@@ -136,9 +255,7 @@ export function processTranscript(
             timed: hasTimedMarks(state.transcript),
             multi: !!state.multi,
           })
-        : customProcessed
-          ? buildCustomProcessedSystemPrompt(state.customPrompt ?? "", { multi: !!state.multi })
-          : buildStyleSystemPrompt(cfg.systemPrompt, cfg.styleReferences, cfg.styleEnabled);
+        : buildCustomProcessedSystemPrompt(state.customPrompt ?? "", { multi: !!state.multi });
     // Çoklu video ham özel istemde tüm kaynaklar tek blok halinde verilmiştir; parçalara bölünmez.
     const chunks = clarify
       ? chunkByHeadings(state.transcript, cfg.chunkChars)
@@ -208,9 +325,9 @@ export function processTranscript(
   };
 }
 
-/** Çoklu video sentezinde tek geçişli yazım için toplam altyazı üst sınırı (karakter). */
-export const MULTI_DIRECT_CHARS = 48_000;
-/** Çoklu video planlama aşamasında tüm kaynaklar için toplam üst sınır (karakter). */
+/** Çoklu video senaryosunun tek geçişte yazılabileceği toplam bilgi taslağı üst sınırı (karakter); aşılırsa perdelere bölünür. */
+export const MULTI_DIRECT_CHARS = 16_000;
+/** Çoklu video planlama aşamasında tüm kaynak taslakları için toplam üst sınır (karakter). */
 export const MULTI_OUTLINE_MAX_CHARS = 90_000;
 
 export interface MultiVideoInput {
@@ -223,6 +340,8 @@ export interface MultiVideoInput {
 export interface MultiResumeState {
   sources: MultiVideoInput[];
   settings: Settings;
+  /** 1. aşama: her kaynağın (etiketine göre) tamamlanan bilgi taslağı parçaları. */
+  drafts?: Record<string, string[]>;
   outline: string;
   acc: string;
   nextAct: number;
@@ -270,9 +389,10 @@ function planActs(outline: string, totalChars: number, directMaxChars: number): 
 }
 
 /**
- * Birden fazla videonun altyazısını iki aşamada tek, yüksek izlenme süreli (retention) Türkçe scripte sentezler:
- * 1) Tematik kurgu planı (outline): tüm kaynakları video sırasına göre dizmeden tek anlatı omurgasında kurgular.
- * 2) Akıcı yazım (draft): planı izleyerek tüm kaynakları `[V1 dk:sn]` işaretleriyle harmanlayarak canlı akıtır.
+ * Birden fazla videoyu tek, yüksek izlenme süreli (retention) Türkçe senaryoya dönüştürür:
+ * 1) Bilgi çıkarımı: her videonun altyazısı temizlenir, madde madde Türkçe bilgi taslağı çıkarılır (çeviri yok).
+ * 2) Senaryo yazımı: modele YALNIZCA bu taslaklar verilir; önce tematik kurgu planı (başlık + bölümler) çıkarılır,
+ *    sonra plan izlenerek kayıtlı üslup örneklerine göre sıfırdan tek akıcı senaryo yazılır.
  */
 export function processMultiVideo(
   sources: MultiVideoInput[],
@@ -291,7 +411,8 @@ export function processMultiVideo(
   const outlineMaxChars = opts.outlineMaxChars ?? MULTI_OUTLINE_MAX_CHARS;
   const state: MultiResumeState = opts.resume
     ? { ...opts.resume, acts: opts.resume.acts.map((a) => [...a]) }
-    : { sources, settings: s, outline: "", acc: "", nextAct: 0, acts: [] };
+    : { sources, settings: s, drafts: {}, outline: "", acc: "", nextAct: 0, acts: [] };
+  state.drafts = Object.fromEntries(Object.entries(state.drafts ?? {}).map(([k, v]) => [k, [...v]]));
 
   let current: StreamHandle | null = null;
   let cancelled = false;
@@ -334,17 +455,36 @@ export function processMultiVideo(
 
   const promise = (async (): Promise<MultiPipelineResult> => {
     const cfg = state.settings;
-    const promptSources: MultiPromptSource[] = state.sources.map((src) => ({
-      tag: src.tag,
-      title: src.title,
-      transcript: src.transcript,
-    }));
-    const totalChars = state.sources.reduce((n, x) => n + x.transcript.length, 0);
+    const drafts = state.drafts!;
 
     try {
-      // Aşama 1: Tematik kurgu planı (devam etmede zaten hazırsa atlanır).
+      // 1. aşama: her videodan bilgi taslağı (devam etmede tamamlanan parçalar atlanır).
+      const plans = state.sources.map((src) => ({ src, key: src.tag.toUpperCase(), chunks: extractChunks(src.transcript, cfg.chunkChars) }));
+      const extractTotal = plans.reduce((n, x) => n + x.chunks.length, 0);
+      let extractDone = 0;
+      for (const { src, key, chunks } of plans) {
+        const list = (drafts[key] = drafts[key] ?? []);
+        extractDone += Math.min(list.length, chunks.length);
+        for (let i = list.length; i < chunks.length; i++) {
+          const part = chunks.length > 1 ? ` (${i + 1}/${chunks.length})` : "";
+          onProgress({ phase: "plan", done: extractDone, total: extractTotal + 2, label: `${key} için bilgi çıkarılıyor${part}…` });
+          const out = await runWithRetry({ system: EXTRACT_SYSTEM_PROMPT, user: buildExtractMessage(chunks[i], i, chunks.length, src.title) });
+          list.push(out.trim());
+          extractDone++;
+        }
+      }
+
+      // 2. aşama: yalnızca taslaklar üzerinden kurgu ve senaryo.
+      const promptSources: MultiPromptSource[] = state.sources.map((src) => ({
+        tag: src.tag,
+        title: src.title,
+        transcript: joinDrafts(drafts[src.tag.toUpperCase()] ?? []),
+      }));
+      const totalChars = promptSources.reduce((n, x) => n + x.transcript.length, 0);
+
+      // Tematik kurgu planı (devam etmede zaten hazırsa atlanır).
       if (!state.outline.trim()) {
-        onProgress({ phase: "plan", done: 0, total: 2, label: `${state.sources.length} video için kurgu planlanıyor…` });
+        onProgress({ phase: "plan", done: extractTotal, total: extractTotal + 2, label: `${state.sources.length} video için kurgu planlanıyor…` });
         const outlineOut = await runWithRetry({
           system: MULTI_OUTLINE_SYSTEM_PROMPT,
           user: buildMultiOutlineMessage(promptSources, outlineMaxChars),
@@ -356,7 +496,7 @@ export function processMultiVideo(
         state.acts = planActs(state.outline, totalChars, directMaxChars);
       }
 
-      const totalSteps = 1 + state.acts.length;
+      const totalSteps = extractTotal + 1 + state.acts.length;
       if (state.acc) onSegments(parseSegments(state.acc, sourceMap));
 
       // Aşama 2: Planı izleyerek yüksek izlenme süreli tek script yazımı.
@@ -366,7 +506,7 @@ export function processMultiVideo(
           state.acts.length > 1
             ? `Birleşik script yazılıyor (${i + 1}/${state.acts.length})…`
             : "Birleşik script yazılıyor…";
-        onProgress({ phase: "ai", done: 1 + i, total: totalSteps, label: stepLabel });
+        onProgress({ phase: "ai", done: extractTotal + 1 + i, total: totalSteps, label: stepLabel });
         const base = state.acc ? state.acc + "\n\n" : "";
         const previousTail = state.acc ? state.acc.slice(-1200) : undefined;
         const user = buildMultiDraftMessage({
@@ -376,7 +516,7 @@ export function processMultiVideo(
           previousTail,
           actIndex: i,
           actTotal: state.acts.length,
-          maxTotalChars: directMaxChars,
+          maxTotalChars: outlineMaxChars,
         });
         const out = await runWithRetry({
           system: draftSystem,
@@ -387,7 +527,7 @@ export function processMultiVideo(
         state.acc = base + out.trim();
         state.nextAct = i + 1;
         onSegments(parseSegments(state.acc, sourceMap));
-        onProgress({ phase: "ai", done: 1 + state.nextAct, total: totalSteps, label: stepLabel });
+        onProgress({ phase: "ai", done: extractTotal + 1 + state.nextAct, total: totalSteps, label: stepLabel });
       }
 
       return {
@@ -401,7 +541,11 @@ export function processMultiVideo(
         isCancel ? CANCEL_MSG : String(e?.message ?? e),
         isCancel,
         parseSegments(state.acc, sourceMap),
-        { ...state, acts: state.acts.map((a) => [...a]) },
+        {
+          ...state,
+          drafts: Object.fromEntries(Object.entries(state.drafts ?? {}).map(([k, v]) => [k, [...v]])),
+          acts: state.acts.map((a) => [...a]),
+        },
       );
     }
   })();
