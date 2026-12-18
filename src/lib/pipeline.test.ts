@@ -8,6 +8,7 @@ import {
   processMultiVideo,
   processTranscript,
   RETRY_DELAYS,
+  SCRIPT_MIN_TEMPERATURE,
   type MultiProgress,
   type MultiVideoInput,
   type PipelineDeps,
@@ -58,10 +59,10 @@ describe("işleme hattı: iki aşamalı akış", () => {
   });
 
   it("önce temiz transkriptten taslak çıkarır, sonra yalnızca taslaktan senaryo yazar", async () => {
-    const reqs: { system: string; user: string }[] = [];
+    const reqs: { system: string; user: string; temperature?: number }[] = [];
     const labels: string[] = [];
     const deps: Partial<PipelineDeps> = {
-      chat: ((o: { system: string; user: string }) => {
+      chat: ((o: { system: string; user: string; temperature?: number }) => {
         reqs.push(o);
         return ok(reqs.length === 1 ? draft(0) : body(0));
       }) as PipelineDeps["chat"],
@@ -74,6 +75,8 @@ describe("işleme hattı: iki aşamalı akış", () => {
     expect(reqs[1].user).not.toContain("Cumle");
     expect(labels).toContain("Bilgi çıkarılıyor…");
     expect(labels).toContain("Senaryo yazılıyor…");
+    expect(reqs[1].user).toContain("UZUNLUK: Kaynak videonun bu kısmı yaklaşık");
+    expect(reqs.map((r) => r.temperature)).toEqual([0, SCRIPT_MIN_TEMPERATURE]);
     expect(segs[0].title).toBe("K0");
   });
 

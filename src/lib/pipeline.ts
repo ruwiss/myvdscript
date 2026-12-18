@@ -93,6 +93,11 @@ export const EXTRACT_CHUNK_CHARS = 12_000;
 /** 2. aşamada (senaryo yazımı) tek istekte verilecek en fazla taslak uzunluğu; aşılırsa senaryo parça parça yazılır. */
 export const SCRIPT_PART_CHARS = 12_000;
 
+/** Senaryo yazımı yaratıcı bir iş: ayardaki sıcaklık bundan düşükse 2. aşamada bu değer kullanılır. */
+export const SCRIPT_MIN_TEMPERATURE = 0.7;
+/** Türkçe anlatım, kaynak konuşmadan (çoğunlukla İngilizce) daha az kelimeyle aynı süreyi doldurur. */
+const TURKISH_WORD_RATIO = 0.75;
+
 /** Temizlenmiş transkripti 1. aşama parçalarına böler. */
 export function extractChunks(transcript: string, chunkChars: number): string[] {
   return chunkText(cleanTranscript(transcript), Math.max(chunkChars, EXTRACT_CHUNK_CHARS));
@@ -158,7 +163,14 @@ export function processTranscript(
   let wake: (() => void) | null = null;
 
   /** Geçici hatalarda 2 sn / 5 sn bekleyerek iki kez yeniden dener; iptal edilirse hemen çıkar. */
-  const callWithRetry = async (req: { system: string; user: string; task: Parameters<typeof modelForTask>[1]; onText?: (full: string) => void; onRetryReset?: () => void }) => {
+  const callWithRetry = async (req: {
+    system: string;
+    user: string;
+    task: Parameters<typeof modelForTask>[1];
+    temperature?: number;
+    onText?: (full: string) => void;
+    onRetryReset?: () => void;
+  }) => {
     const cfg = state.settings;
     for (let attempt = 0; ; attempt++) {
       if (cancelled) throw new Error(CANCEL_MSG);
@@ -168,7 +180,7 @@ export function processTranscript(
           model: modelForTask(cfg, req.task),
           system: req.system,
           user: req.user,
-          temperature: cfg.temperature,
+          temperature: req.temperature ?? cfg.temperature,
           onText: req.onText,
         });
         return await current.done;
@@ -193,7 +205,9 @@ export function processTranscript(
    */
   const runTwoStage = async (): Promise<Segment[]> => {
     const cfg = state.settings;
-    const chunks = extractChunks(state.transcript, cfg.chunkChars);
+    const cleaned = cleanTranscript(state.transcript);
+    const chunks = chunkText(cleaned, Math.max(cfg.chunkChars, EXTRACT_CHUNK_CHARS));
+    const sourceWords = cleaned.split(/\s+/).filter(Boolean).length;
     const drafts = (state.drafts = [...(state.drafts ?? [])]);
     const totalOf = (parts: number) => chunks.length + parts;
     try {
@@ -208,6 +222,7 @@ export function processTranscript(
       // 2. aşama: yalnızca taslaktan senaryo yazımı.
       const groups = groupDrafts(drafts);
       const system = buildStyleSystemPrompt(cfg.systemPrompt, cfg.styleReferences, cfg.styleEnabled);
+      const draftLen = drafts.reduce((n, d) => n + d.length, 0) || 1;
       if (state.acc) onSegments(parseSegments(state.acc));
       for (let g = state.next; g < groups.length; g++) {
         const label = groups.length > 1 ? `Senaryo yazılıyor (${g + 1}/${groups.length})…` : "Senaryo yazılıyor…";
@@ -220,8 +235,12 @@ export function processTranscript(
             partIndex: g,
             partTotal: groups.length,
             previousTail: state.acc ? state.acc.slice(-1200) : undefined,
+            targetWords: Math.round(
+              (sourceWords * TURKISH_WORD_RATIO * groups[g].reduce((n, d) => n + d.length, 0)) / draftLen,
+            ),
           }),
           task: "transcript",
+          temperature: Math.max(cfg.temperature, SCRIPT_MIN_TEMPERATURE),
           onText: (full) => onSegments(parseSegments(base + full)),
           onRetryReset: () => onSegments(parseSegments(state.acc)),
         });
@@ -424,6 +443,7 @@ export function processMultiVideo(
   const runWithRetry = async (req: {
     system: string;
     user: string;
+    temperature?: number;
     onText?: (full: string) => void;
     onRetryReset?: () => void;
   }): Promise<string> => {
@@ -436,7 +456,7 @@ export function processMultiVideo(
           model: modelForTask(cfg, "transcript"),
           system: req.system,
           user: req.user,
-          temperature: cfg.temperature,
+          temperature: req.temperature ?? cfg.temperature,
           onText: req.onText,
         });
         return await current.done;
@@ -521,6 +541,7 @@ export function processMultiVideo(
         const out = await runWithRetry({
           system: draftSystem,
           user,
+          temperature: Math.max(cfg.temperature, SCRIPT_MIN_TEMPERATURE),
           onText: (full) => onSegments(parseSegments(base + full, sourceMap)),
           onRetryReset: () => onSegments(parseSegments(state.acc, sourceMap)),
         });

@@ -33,7 +33,8 @@ describe("stil dosyaları", () => {
     expect(prompt).toContain("SON");
     expect(prompt.length).toBeLessThan(STYLE_CONTEXT_CHARS + 4000);
     expect(prompt).toContain("YALNIZCA anlatım tarzını göstermek içindir");
-    expect(prompt).toContain("içerik yalnızca verilen bilgi taslağından gelsin");
+    expect(prompt).toContain("içerik yalnızca verilen bilgi taslağından gelir");
+    expect(prompt).toContain("<<<ÜSLUP ÖRNEĞİ 2>>>\nBAŞ");
   });
   it("stil örneklerini yalnızca 2. aşamada (senaryo yazımı) kullanır; 1. aşama temiz transkripti alır", async () => {
     const requests: { system: string; user: string }[] = [];

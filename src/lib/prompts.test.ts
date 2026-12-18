@@ -39,6 +39,13 @@ describe("iki aşamalı istemler", () => {
     expect(DEFAULT_SYSTEM_PROMPT).toContain("SIFIRDAN YAZ");
     expect(DEFAULT_SYSTEM_PROMPT).toContain("UYDURMA");
     expect(DEFAULT_SYSTEM_PROMPT).toContain("### [KONU: kısa başlık]");
+    expect(DEFAULT_SYSTEM_PROMPT).toContain("MAKALE DEĞİL");
+    expect(EXTRACT_SYSTEM_PROMPT).toContain("## Görüşler ve tepkiler");
+    expect(EXTRACT_SYSTEM_PROMPT).toContain("## Kanca adayları");
+  });
+  it("hedef uzunluğu yalnızca verildiğinde ekler", () => {
+    expect(buildScriptMessage({ draft: "- x" })).not.toContain("UZUNLUK");
+    expect(buildScriptMessage({ draft: "- x", targetWords: 1234 })).toContain("yaklaşık 1230 kelimelik");
   });
   it("parça bilgisini ve başlığı 1. aşama mesajına ekler", () => {
     expect(buildExtractMessage("metin", 0, 1)).toBe("Temizlenmiş transkript:\n\nmetin");
@@ -70,7 +77,7 @@ describe("eski sistem istemi tespiti", () => {
     expect(LEGACY_SYSTEM_PROMPT_HASHES.has(hashString(DEFAULT_SYSTEM_PROMPT))).toBe(false);
     expect(isLegacySystemPrompt(DEFAULT_SYSTEM_PROMPT)).toBe(false);
     expect(isLegacySystemPrompt("kendi istemim")).toBe(false);
-    expect(LEGACY_SYSTEM_PROMPT_HASHES.size).toBe(5);
+    expect(LEGACY_SYSTEM_PROMPT_HASHES.size).toBe(6);
   });
 });
 
