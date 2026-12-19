@@ -38,7 +38,8 @@ describe("iki aşamalı istemler", () => {
     expect(DEFAULT_SYSTEM_PROMPT).toContain("BİLGİ TASLAĞI");
     expect(DEFAULT_SYSTEM_PROMPT).toContain("SIFIRDAN YAZ");
     expect(DEFAULT_SYSTEM_PROMPT).toContain("UYDURMA");
-    expect(DEFAULT_SYSTEM_PROMPT).toContain("### [KONU: kısa başlık]");
+    expect(DEFAULT_SYSTEM_PROMPT).toContain("HİÇBİR BAŞLIK YAZMA");
+    expect(DEFAULT_SYSTEM_PROMPT).not.toContain("### [KONU: kısa başlık]");
     expect(DEFAULT_SYSTEM_PROMPT).toContain("MAKALE DEĞİL");
     expect(EXTRACT_SYSTEM_PROMPT).toContain("## Görüşler ve tepkiler");
     expect(EXTRACT_SYSTEM_PROMPT).toContain("## Kanca adayları");
@@ -77,7 +78,7 @@ describe("eski sistem istemi tespiti", () => {
     expect(LEGACY_SYSTEM_PROMPT_HASHES.has(hashString(DEFAULT_SYSTEM_PROMPT))).toBe(false);
     expect(isLegacySystemPrompt(DEFAULT_SYSTEM_PROMPT)).toBe(false);
     expect(isLegacySystemPrompt("kendi istemim")).toBe(false);
-    expect(LEGACY_SYSTEM_PROMPT_HASHES.size).toBe(6);
+    expect(LEGACY_SYSTEM_PROMPT_HASHES.size).toBe(7);
   });
 });
 
@@ -88,7 +89,7 @@ describe("çoklu video sentez istemleri", () => {
     expect(MULTI_SYNTHESIS_SYSTEM_PROMPT).toContain("TEK VİDEO BÜTÜNLÜĞÜ");
     expect(MULTI_SYNTHESIS_SYSTEM_PROMPT).toContain("open loop");
     expect(MULTI_SYNTHESIS_SYSTEM_PROMPT).toContain("ASLA BİLGİ UYDURMA");
-    expect(MULTI_SYNTHESIS_SYSTEM_PROMPT).toContain("### [KONU: kısa başlık]");
+    expect(MULTI_SYNTHESIS_SYSTEM_PROMPT).toContain("HİÇBİR BAŞLIK YAZMA");
   });
 
   it("kaynak altyazıları [V1 dk:sn] biçimine etiketler ve plan başlık/bölümlerini ayrıştırır", () => {

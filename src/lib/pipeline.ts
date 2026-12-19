@@ -98,6 +98,17 @@ export const SCRIPT_MIN_TEMPERATURE = 0.7;
 /** Türkçe anlatım, kaynak konuşmadan (çoğunlukla İngilizce) daha az kelimeyle aynı süreyi doldurur. */
 const TURKISH_WORD_RATIO = 0.75;
 
+/** Senaryo çıktısından başlık satırlarını (`### …`, `[KONU: …]`, yalnız kalın ara başlık) atar; senaryo düz anlatımdır. */
+export function stripHeadings(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((l) => !/^\s*(?:#{1,6}\s.*|\[KONU\s*:[^\]]*\]\s*|\*\*[^*]{1,80}\*\*:?\s*)$/i.test(l))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** Temizlenmiş transkripti 1. aşama parçalarına böler. */
 export function extractChunks(transcript: string, chunkChars: number): string[] {
   return chunkText(cleanTranscript(transcript), Math.max(chunkChars, EXTRACT_CHUNK_CHARS));
@@ -241,10 +252,10 @@ export function processTranscript(
           }),
           task: "transcript",
           temperature: Math.max(cfg.temperature, SCRIPT_MIN_TEMPERATURE),
-          onText: (full) => onSegments(parseSegments(base + full)),
+          onText: (full) => onSegments(parseSegments(base + stripHeadings(full))),
           onRetryReset: () => onSegments(parseSegments(state.acc)),
         });
-        state.acc = base + out.trim();
+        state.acc = base + stripHeadings(out);
         state.next = g + 1;
         onSegments(parseSegments(state.acc));
         onProgress({ done: chunks.length + g + 1, total: totalOf(groups.length), label });
@@ -542,10 +553,10 @@ export function processMultiVideo(
           system: draftSystem,
           user,
           temperature: Math.max(cfg.temperature, SCRIPT_MIN_TEMPERATURE),
-          onText: (full) => onSegments(parseSegments(base + full, sourceMap)),
+          onText: (full) => onSegments(parseSegments(base + stripHeadings(full), sourceMap)),
           onRetryReset: () => onSegments(parseSegments(state.acc, sourceMap)),
         });
-        state.acc = base + out.trim();
+        state.acc = base + stripHeadings(out);
         state.nextAct = i + 1;
         onSegments(parseSegments(state.acc, sourceMap));
         onProgress({ phase: "ai", done: extractTotal + 1 + state.nextAct, total: totalSteps, label: stepLabel });

@@ -9,6 +9,7 @@ import {
   processTranscript,
   RETRY_DELAYS,
   SCRIPT_MIN_TEMPERATURE,
+  stripHeadings,
   type MultiProgress,
   type MultiVideoInput,
   type PipelineDeps,
@@ -77,12 +78,21 @@ describe("işleme hattı: iki aşamalı akış", () => {
     expect(labels).toContain("Senaryo yazılıyor…");
     expect(reqs[1].user).toContain("UZUNLUK: Kaynak videonun bu kısmı yaklaşık");
     expect(reqs.map((r) => r.temperature)).toEqual([0, SCRIPT_MIN_TEMPERATURE]);
-    expect(segs[0].title).toBe("K0");
+    // Senaryo başlıksız düz anlatımdır: model başlık yazsa da ayıklanır.
+    expect(segs).toHaveLength(1);
+    expect(segs[0].title).toBe("Metin");
+    expect(segs[0].text).not.toContain("KONU");
   });
 
   it("taslakları sırayı bozmadan senaryo yazım parçalarına gruplar", () => {
     expect(groupDrafts(["a".repeat(8), "b".repeat(8), "c".repeat(3)], 12)).toEqual([["a".repeat(8)], ["b".repeat(8), "c".repeat(3)]]);
     expect(groupDrafts(["x"])).toEqual([["x"]]);
+  });
+});
+
+describe("başlık ayıklama", () => {
+  it("başlık satırlarını atar, anlatımı korur", () => {
+    expect(stripHeadings("### [KONU: A]\n\nMetin bir.\n\n[KONU: B]\n**Ara Başlık**\n\nMetin **vurgulu** iki.")).toBe("Metin bir.\n\nMetin **vurgulu** iki.");
   });
 });
 
@@ -92,7 +102,7 @@ describe("işleme hattı: yeniden deneme", () => {
     const segs = await processTranscript("[00:00] Tek parca.", settings, noop, noop, { deps: f.deps }).promise;
     expect(f.sleeps).toEqual(RETRY_DELAYS);
     expect(f.calls).toHaveLength(4);
-    expect(segs[0].title).toBe("K0");
+    expect(segs[0].text).toContain("Metin 0.");
   });
 
   it("iki yeniden denemeden sonra da başarısızsa PipelineError ile devam durumu (taslaklar dahil) döner", async () => {
@@ -125,7 +135,7 @@ describe("işleme hattı: devam etme", () => {
     expect(second.calls[0]).toContain("2/2");
     expect(second.calls[1]).toContain("- D1");
     expect(second.calls[1]).toContain("- D2");
-    expect(segs.map((s) => s.title)).toEqual(["K1"]);
+    expect(segs.map((s) => s.text)).toEqual(["Metin 1."]);
     expect(progress[progress.length - 1]).toBe(3);
   });
 
@@ -244,7 +254,8 @@ Büyük sonuç her şeyi bağlıyor.`;
     }
     expect(phases).toEqual(["plan", "plan", "plan", "ai", "ai"]);
     expect(res.suggestedTitle).toBe("İki Videonun Büyük Sentezi");
-    expect(res.segments.map((s) => s.title)).toEqual(["Çarpıcı Açılış", "Derin Bakış"]);
+    expect(res.segments).toHaveLength(1);
+    expect(res.segments[0].text).toBe("Birinci bilgi merakı açıyor. Tam burada karşı örnek geliyor.\n\nBüyük sonuç her şeyi bağlıyor.");
   });
 
   it("çok uzun taslakları tematik perdeler halinde yazar ve hata sonrası taslak/plan tekrarlamadan devam eder", async () => {
@@ -265,7 +276,7 @@ BÖLÜMLER:
     expect(err.resume.outline).toContain("Uzun Sentez");
     expect(err.resume.drafts).toEqual({ V1: ["- V1 taslak bilgisi"], V2: ["- V2 taslak bilgisi"] });
     expect(err.resume.nextAct).toBe(1);
-    expect(err.partial.map((s) => s.title)).toEqual(["Kanca", "Zıtlık"]);
+    expect(err.partial.map((s) => s.text)).toEqual(["İlk perde.\n\nÇatışma."]);
     expect(f.reqs).toHaveLength(2 + 1 + 1 + 3); // 2 taslak + plan + perde 1 + perde 2 (1 + 2 retry)
 
     const resumeCalls: string[] = [];
@@ -279,7 +290,7 @@ BÖLÜMLER:
     expect(resumeCalls).toHaveLength(1);
     expect(resumeCalls[0]).toContain("ÖNCEKİ KISMIN SONU");
     expect(resumeCalls[0]).toContain("2/2");
-    expect(resumed.segments.map((s) => s.title)).toEqual(["Kanca", "Zıtlık", "Kanıt", "Final"]);
+    expect(resumed.segments.map((s) => s.text)).toEqual(["İlk perde.\n\nÇatışma.\n\nVeri.\n\nKapanış."]);
   });
 
   it("kişisel yazım stili yalnızca senaryo yazımında uygulanır", async () => {
