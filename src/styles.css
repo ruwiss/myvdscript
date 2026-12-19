@@ -1335,19 +1335,20 @@ mark.search-hit-active .ent-term { color: #14151b; background: transparent; bord
 .split.video-wide { position: relative; }
 /* Bant .split'e göre konumlansın: aradaki konumlu kapsayıcılar geniş modda statik olur. */
 .split.video-wide .split-mid, .split.video-wide .split-mid .video-pane { position: static; }
-.split.video-wide .video-player-top {
-  position: absolute; z-index: 6; top: var(--wide-top); left: var(--mid-left); right: 0;
-  height: clamp(240px, 44vh, 560px); display: flex; gap: 14px; padding: 10px 14px; box-sizing: border-box;
-  background: var(--bg); border-bottom: 1px solid var(--line); box-shadow: 0 10px 24px #0006;
+/* Geniş modda yalnızca oynatıcı (embed) bant olarak sağa taşar; süre çubuğu, kontroller ve altyazı ortada kalır. */
+.split.video-wide { --wide-h: clamp(240px, 44vh, 560px); }
+.split.video-wide::after {
+  content: ""; position: absolute; z-index: 5; top: var(--wide-top); left: var(--mid-left); right: 0; height: var(--wide-h);
+  background: var(--bg); border-bottom: 1px solid var(--line); box-shadow: 0 10px 24px #0006; pointer-events: none;
 }
-.split.video-wide .video-player-top > .video-frame { flex: none; height: 100%; width: auto; aspect-ratio: 16 / 9; max-width: 68%; border-radius: 8px; overflow: hidden; }
-.split.video-wide .video-player-top > .video-frame.fs { max-width: none; border-radius: 0; }
-.split.video-wide .video-side { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; }
-.split.video-wide .video-side .vp-cue { margin: 6px 0 0; flex: 1; min-height: 58px; }
-.split.video-wide .video-side .vp-cue-text { -webkit-line-clamp: 8; }
-.split.video-wide .video-side .vp-seek, .split.video-wide .video-side .vp-controls { padding-left: 0; padding-right: 0; }
-.split.video-wide .video-scroll { padding-top: calc(clamp(240px, 44vh, 560px) + var(--mid-pad)); }
-.split.video-wide .split-right .pane > .pane-head { margin-bottom: calc(clamp(240px, 44vh, 560px) + var(--right-pad)); }
+.split.video-wide .video-frame:not(.fs) {
+  position: absolute; z-index: 6; top: calc(var(--wide-top) + 10px); left: var(--mid-left); right: 0; margin: 0 auto;
+  height: calc(var(--wide-h) - 20px); aspect-ratio: auto;
+  width: min(calc(100% - var(--mid-left) - 28px), calc((var(--wide-h) - 20px) * 16 / 9));
+  border-radius: 8px; overflow: hidden;
+}
+.split.video-wide .video-scroll { padding-top: calc(var(--wide-h) + var(--mid-pad)); }
+.split.video-wide .split-right .pane > .pane-head { margin-bottom: calc(var(--wide-h) + var(--right-pad)); }
 
 /* ── Birleştirme: kaynak seçimi ve fark görünümü ── */
 .merge-modal { width: min(560px, calc(100vw - 28px)); }
