@@ -14,6 +14,8 @@ import {
   EXTRACT_SYSTEM_PROMPT,
   hasTimedMarks,
   joinDrafts,
+  buildMergeMessage,
+  MERGE_SYSTEM_PROMPT,
   MULTI_OUTLINE_SYSTEM_PROMPT,
   MULTI_SYNTHESIS_SYSTEM_PROMPT,
   parseOutlineSections,
@@ -43,6 +45,8 @@ export interface ResumeState {
   next: number;
   /** İki aşamalı akışta 1. aşamanın (bilgi çıkarımı) tamamlanan parça taslakları. */
   drafts?: string[];
+  /** Taslak tamam mı (önbellekten geldiyse parça sayısı değişse de yeniden çıkarılmaz). */
+  draftsDone?: boolean;
   /** İşlem türü: altyazıdan metin üretme, anlaşılır hale getirme veya özel istem (ham / işlenmiş). */
   kind?: ProcessKind;
   /** Özel istem modlarında (`customRaw` / `customProcessed`) kullanıcının girdiği istem metni. */
@@ -154,6 +158,10 @@ export function processTranscript(
     customPrompt?: string;
     sourceMap?: Record<string, string>;
     multi?: boolean;
+    /** Önbellekteki 1. aşama taslağı: verilirse bilgi çıkarımı atlanır. */
+    drafts?: string[];
+    /** 1. aşama tamamlanınca taslak parçaları (önbelleğe yazmak için). */
+    onDrafts?: (parts: string[]) => void;
   } = {},
 ): PipelineRun {
   const deps: PipelineDeps = { ...realDeps, ...opts.deps };
@@ -168,6 +176,7 @@ export function processTranscript(
         customPrompt: opts.customPrompt,
         sourceMap: opts.sourceMap,
         multi: opts.multi,
+        ...(opts.drafts?.length ? { drafts: [...opts.drafts], draftsDone: true } : {}),
       };
   let current: StreamHandle | null = null;
   let cancelled = false;
@@ -220,14 +229,19 @@ export function processTranscript(
     const chunks = chunkText(cleaned, Math.max(cfg.chunkChars, EXTRACT_CHUNK_CHARS));
     const sourceWords = cleaned.split(/\s+/).filter(Boolean).length;
     const drafts = (state.drafts = [...(state.drafts ?? [])]);
-    const totalOf = (parts: number) => chunks.length + parts;
+    const extractCount = state.draftsDone ? 0 : chunks.length;
+    const totalOf = (parts: number) => extractCount + parts;
     try {
-      // 1. aşama: bilgi çıkarımı (devam etmede tamamlanan parçalar atlanır).
-      for (let i = drafts.length; i < chunks.length; i++) {
+      // 1. aşama: bilgi çıkarımı (önbellekten geldiyse ya da devam etmede tamamlanan parçalar atlanır).
+      for (let i = drafts.length; !state.draftsDone && i < chunks.length; i++) {
         const label = chunks.length > 1 ? `Bilgi çıkarılıyor (${i + 1}/${chunks.length})…` : "Bilgi çıkarılıyor…";
         onProgress({ done: i, total: totalOf(1), label });
         const out = await callWithRetry({ system: EXTRACT_SYSTEM_PROMPT, user: buildExtractMessage(chunks[i], i, chunks.length), task: "transcript" });
         drafts.push(out.trim());
+      }
+      if (!state.draftsDone) {
+        state.draftsDone = true;
+        opts.onDrafts?.([...drafts]);
       }
 
       // 2. aşama: yalnızca taslaktan senaryo yazımı.
@@ -237,7 +251,7 @@ export function processTranscript(
       if (state.acc) onSegments(parseSegments(state.acc));
       for (let g = state.next; g < groups.length; g++) {
         const label = groups.length > 1 ? `Senaryo yazılıyor (${g + 1}/${groups.length})…` : "Senaryo yazılıyor…";
-        onProgress({ done: chunks.length + g, total: totalOf(groups.length), label });
+        onProgress({ done: extractCount + g, total: totalOf(groups.length), label });
         const base = state.acc ? state.acc + "\n\n" : "";
         const out = await callWithRetry({
           system,
@@ -258,7 +272,7 @@ export function processTranscript(
         state.acc = base + stripHeadings(out);
         state.next = g + 1;
         onSegments(parseSegments(state.acc));
-        onProgress({ done: chunks.length + g + 1, total: totalOf(groups.length), label });
+        onProgress({ done: extractCount + g + 1, total: totalOf(groups.length), label });
       }
       return parseSegments(state.acc);
     } catch (e: any) {
@@ -365,6 +379,8 @@ export interface MultiVideoInput {
   tag: string;
   title: string;
   transcript: string;
+  /** Önbellekteki 1. aşama taslağı; varsa bu kaynak için bilgi çıkarımı atlanır. */
+  drafts?: string[];
 }
 
 export interface MultiResumeState {
@@ -434,6 +450,8 @@ export function processMultiVideo(
     deps?: Partial<PipelineDeps>;
     directMaxChars?: number;
     outlineMaxChars?: number;
+    /** Bir kaynağın 1. aşama taslağı yeni çıkarıldığında (önbelleğe yazmak için). */
+    onDrafts?: (sourceId: string, parts: string[]) => void;
   } = {},
 ): MultiPipelineRun {
   const deps: PipelineDeps = { ...realDeps, ...opts.deps };
@@ -490,11 +508,20 @@ export function processMultiVideo(
 
     try {
       // 1. aşama: her videodan bilgi taslağı (devam etmede tamamlanan parçalar atlanır).
-      const plans = state.sources.map((src) => ({ src, key: src.tag.toUpperCase(), chunks: extractChunks(src.transcript, cfg.chunkChars) }));
+      const plans = state.sources.map((src) => ({
+        src,
+        key: src.tag.toUpperCase(),
+        chunks: src.drafts?.length ? [] : extractChunks(src.transcript, cfg.chunkChars),
+      }));
       const extractTotal = plans.reduce((n, x) => n + x.chunks.length, 0);
       let extractDone = 0;
       for (const { src, key, chunks } of plans) {
+        if (src.drafts?.length) {
+          drafts[key] = [...src.drafts];
+          continue;
+        }
         const list = (drafts[key] = drafts[key] ?? []);
+        const fresh = list.length < chunks.length;
         extractDone += Math.min(list.length, chunks.length);
         for (let i = list.length; i < chunks.length; i++) {
           const part = chunks.length > 1 ? ` (${i + 1}/${chunks.length})` : "";
@@ -503,6 +530,7 @@ export function processMultiVideo(
           list.push(out.trim());
           extractDone++;
         }
+        if (fresh) opts.onDrafts?.(src.sourceId, [...list]);
       }
 
       // 2. aşama: yalnızca taslaklar üzerinden kurgu ve senaryo.
@@ -587,6 +615,109 @@ export function processMultiVideo(
     cancel: () => {
       cancelled = true;
       current?.cancel();
+      wake?.();
+    },
+  };
+}
+
+export interface MergeInput {
+  sourceId: string;
+  tag: string;
+  title: string;
+  transcript: string;
+  /** Önbellekteki tam taslak (talimatsız birleştirmede kullanılır). */
+  drafts?: string[];
+}
+
+export interface MergeRun {
+  promise: Promise<string>;
+  cancel: () => void;
+}
+
+/**
+ * Artımlı birleştirme: mevcut anlatım metnini koruyarak yalnızca yeni kaynak(lar)ın bilgisini yedirir.
+ * 1) Her yeni kaynak için bilgi taslağı (önbellek varsa ve talimat yoksa yeniden çıkarılmaz; talimat varsa
+ *    yalnızca talimatın istediği kısım, paragraf zamanlarıyla birlikte çıkarılır).
+ * 2) Tek çağrıda güncellenmiş metnin tamamı üretilir; sonuç kullanıcı onayına (fark görünümü) sunulur.
+ */
+export function processMerge(
+  current: string,
+  inputs: MergeInput[],
+  s: Settings,
+  onText: (full: string) => void,
+  onProgress: (p: Progress) => void,
+  opts: { instruction?: string; deps?: Partial<PipelineDeps>; onDrafts?: (sourceId: string, parts: string[]) => void } = {},
+): MergeRun {
+  const deps: PipelineDeps = { ...realDeps, ...opts.deps };
+  const instruction = opts.instruction?.trim() || "";
+  let current_: StreamHandle | null = null;
+  let cancelled = false;
+  let wake: (() => void) | null = null;
+
+  const call = async (req: { system: string; user: string; onText?: (full: string) => void; onRetryReset?: () => void }) => {
+    for (let attempt = 0; ; attempt++) {
+      if (cancelled) throw new Error(CANCEL_MSG);
+      try {
+        current_ = deps.chat({ ai: s, model: modelForTask(s, "transcript"), system: req.system, user: req.user, temperature: s.temperature, onText: req.onText });
+        return await current_.done;
+      } catch (e: any) {
+        if (cancelled || e?.message === CANCEL_MSG) throw new Error(CANCEL_MSG);
+        if (attempt >= RETRY_DELAYS.length) throw e;
+        req.onRetryReset?.();
+        await new Promise<void>((res) => {
+          wake = res;
+          deps.sleep(RETRY_DELAYS[attempt]).then(res);
+        });
+        wake = null;
+      }
+    }
+  };
+
+  const promise = (async () => {
+    // Talimat varsa kaynak kısmen istenebilir: önbellek kullanılmaz, paragraf zamanları korunur.
+    const plans = inputs.map((src) => {
+      const useCache = !instruction && !!src.drafts?.length;
+      const chunks = useCache
+        ? []
+        : chunkText(cleanTranscript(src.transcript, { keepTimes: !!instruction }), Math.max(s.chunkChars, EXTRACT_CHUNK_CHARS));
+      return { src, chunks, cached: useCache ? src.drafts! : null };
+    });
+    const extractTotal = plans.reduce((n, x) => n + x.chunks.length, 0);
+    let done = 0;
+    const sources: { tag: string; title: string; draft: string }[] = [];
+    for (const { src, chunks, cached } of plans) {
+      const parts: string[] = cached ? [...cached] : [];
+      for (let i = 0; i < chunks.length; i++) {
+        const part = chunks.length > 1 ? ` (${i + 1}/${chunks.length})` : "";
+        onProgress({ done, total: extractTotal + 1, label: `${src.tag} için bilgi çıkarılıyor${part}…` });
+        const out = await call({ system: EXTRACT_SYSTEM_PROMPT, user: buildExtractMessage(chunks[i], i, chunks.length, src.title, instruction || undefined) });
+        parts.push(out.trim());
+        done++;
+      }
+      if (!cached && !instruction && parts.length) opts.onDrafts?.(src.sourceId, parts);
+      sources.push({ tag: src.tag, title: src.title, draft: joinDrafts(parts) });
+    }
+    onProgress({ done: extractTotal, total: extractTotal + 1, label: "Mevcut metinle birleştiriliyor…" });
+    const system = buildStyleSystemPrompt(MERGE_SYSTEM_PROMPT, s.styleReferences, s.styleEnabled);
+    const out = await call({
+      system,
+      user: buildMergeMessage({ current, sources, instruction }),
+      onText,
+      onRetryReset: () => onText(""),
+    });
+    onProgress({ done: extractTotal + 1, total: extractTotal + 1, label: "Birleştirme hazır" });
+    const text = out.trim();
+    if (!text) throw new Error("AI boş metin döndürdü");
+    return text;
+  })().catch((e: any) => {
+    throw new Error(cancelled || e?.message === CANCEL_MSG ? CANCEL_MSG : String(e?.message ?? e));
+  });
+
+  return {
+    promise,
+    cancel: () => {
+      cancelled = true;
+      current_?.cancel();
       wake?.();
     },
   };

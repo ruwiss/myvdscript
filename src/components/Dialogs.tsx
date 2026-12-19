@@ -15,13 +15,25 @@ function shortLinkLabel(item: ParsedVideoLink): string {
   return item.url.replace(/^https?:\/\/(www\.)?/, "");
 }
 
+/** "AI ile işle" onay kutusu (video eklerken; varsayılan işaretli). */
+export function AiCheck({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+  return (
+    <label className={"ai-check" + (checked ? " on" : "")} title={hint}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="ai-check-label">✦ {label}</span>
+      {hint && <span className="ai-check-hint muted">{hint}</span>}
+    </label>
+  );
+}
+
 export function NewProjectDialog({ stages, onBlank, onLinks, onCancel }: {
   stages: StageDef[];
   onBlank: (title: string, stage: string, note: string) => void;
-  onLinks: (urls: string[], customTitle?: string) => void;
+  onLinks: (urls: string[], customTitle?: string, ai?: boolean) => void;
   onCancel: () => void;
 }) {
   const [fromLink, setFromLink] = useState(true);
+  const [ai, setAi] = useState(true);
   const [draft, setDraft] = useState("");
   const [items, setItems] = useState<ParsedVideoLink[]>([]);
   const [dupCount, setDupCount] = useState(0);
@@ -83,6 +95,7 @@ export function NewProjectDialog({ stages, onBlank, onLinks, onCancel }: {
             onLinks(
               effectiveLinks.map((x) => x.url),
               isMulti ? multiTitle.trim() || undefined : undefined,
+              ai,
             );
           } else {
             onBlank(title.trim(), stage, note.trim());
@@ -174,9 +187,15 @@ export function NewProjectDialog({ stages, onBlank, onLinks, onCancel }: {
                   ))}
                 </ul>
               )}
+              <AiCheck
+                checked={ai}
+                onChange={setAi}
+                label={isMulti ? "AI ile tek senaryoda birleştir" : "AI ile senaryoya dönüştür"}
+                hint={ai ? "Altyazı çekilince AI hemen çalışır." : "Yalnızca video(lar) ve altyazıları eklenir; AI'ı sonra “Yeniden işle” menüsünden çalıştırırsınız."}
+              />
               {isMulti && (
                 <label className="new-project-field multi-title-field">
-                  <span>Proje başlığı <span className="muted">(isteğe bağlı — boşsa AI önerir)</span></span>
+                  <span>Proje başlığı <span className="muted">(isteğe bağlı{ai ? " — boşsa AI önerir" : ""})</span></span>
                   <input
                     className="input"
                     placeholder="Örn: Yapay Zekâ Çip Savaşı"
@@ -208,7 +227,7 @@ export function NewProjectDialog({ stages, onBlank, onLinks, onCancel }: {
         <div className="modal-foot">
           <button type="button" className="btn" onClick={onCancel}>Vazgeç</button>
           <button type="submit" className="btn primary" disabled={!canSubmit}>
-            {!fromLink ? "Oluştur" : isMulti ? `${effectiveLinks.length} videoyu birleştir` : "Başlat"}
+            {!fromLink ? "Oluştur" : !ai ? (isMulti ? `${effectiveLinks.length} videoyu ekle` : "Videoyu ekle") : isMulti ? `${effectiveLinks.length} videoyu birleştir` : "Başlat"}
           </button>
         </div>
       </form>

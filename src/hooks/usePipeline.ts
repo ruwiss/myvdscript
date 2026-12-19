@@ -4,8 +4,10 @@ import { advanceStage } from "../lib/home";
 import {
   MultiPipelineError,
   PipelineError,
+  processMerge,
   processMultiVideo,
   processTranscript,
+  type MergeInput,
   type MultiResumeState,
   type MultiVideoInput,
   type PipelineRun,
@@ -33,6 +35,7 @@ import {
 } from "../lib/sources";
 import { aiNotReadyMsg, aiReady, modelForTask } from "../lib/ai";
 import { extractLeftEntities, mergeLeftEntities } from "../lib/leftEntities";
+import { cachedDraft, withDraft } from "../lib/drafts";
 import type { Project, ProcState, SavedPromptTarget, Segment, Settings, Source } from "../lib/types";
 import { videoIdOf } from "../lib/youtube";
 
@@ -57,6 +60,8 @@ export type QueuedJob =
       sourceId: string;
       url: string;
       title?: string;
+      /** false: yalnızca altyazı çekilir, AI çalıştırılmaz (sonradan elle işlenir). */
+      ai?: boolean;
     }
   | {
       kind: "multi";
@@ -65,7 +70,39 @@ export type QueuedJob =
       sourceId: string;
       items: { sourceId: string; url: string }[];
       customTitle?: string;
+    }
+  | {
+      /** Yalnızca altyazıları çeker; `merge` verilmişse ardından mevcut metinle artımlı birleştirme başlar. */
+      kind: "fetch";
+      projectId: string;
+      /** Sıra kimliği (ilk kaynak). */
+      sourceId: string;
+      items: { sourceId: string; url: string }[];
+      merge?: { instruction?: string; targetId?: string; sourceIds?: string[] };
     };
+
+/** Onay bekleyen artımlı birleştirme sonucu (fark görünümünde gösterilir). */
+export interface MergeReview {
+  projectId: string;
+  /** Güncellenecek birleşik sekme; yoksa onayda `baseSourceId` + yeni kaynaklarla yeni birleşik sekme açılır. */
+  targetId: string | null;
+  baseSourceId: string | null;
+  sourceIds: string[];
+  instruction: string;
+  oldText: string;
+  newText: string;
+}
+
+/** `V1`, `V3` gibi etiketlerin en büyük numarası (yeni kaynağa çakışmayan etiket vermek için). */
+function maxTag(refs: { tag: string }[]): number {
+  return refs.reduce((m, r) => Math.max(m, Number(/^V(\d+)$/i.exec(r.tag)?.[1] ?? 0)), 0);
+}
+
+/** Birleştirmede mevcut metin: tek başlıksız bölümse düz metin, değilse `### [KONU: …]` biçimi (işaretsiz). */
+export function scriptTextOf(segments: Segment[]): string {
+  if (segments.length === 1 && (segments[0].title === "Metin" || !segments[0].title.trim())) return segments[0].text.trim();
+  return segments.map((s) => `### [KONU: ${s.title}]\n\n${s.text.trim()}`).join("\n\n");
+}
 
 interface Resumable {
   projectId: string;
@@ -105,6 +142,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   const procRef = useRef(proc);
   procRef.current = proc;
   const [subPick, setSubPick] = useState<SubPick | null>(null);
+  const [mergeReview, setMergeReview] = useState<MergeReview | null>(null);
   const [queue, setQueue] = useState<QueuedJob[]>([]);
   const queueRef = useRef(queue);
   queueRef.current = queue;
@@ -115,6 +153,9 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
   const opRef = useRef(0);
   /** run'ın, işleme bitince otomatik "Anlaşılır" sekmesini başlatmak için çağırdığı işlev (döngüsel bağımlılık). */
   const clarifyRef = useRef<(pid: string, sourceId: string, activate: boolean) => Promise<boolean>>(async () => false);
+  /** Altyazı çekme işi bitince artımlı birleştirmeyi başlatan işlev (startFetch'ten sonra tanımlanır). */
+  const synthesizeRef = useRef<(targetMixId?: string) => Promise<void>>(async () => {});
+  const mergeCoreRef = useRef<(pid: string, sourceIds: string[], o: { instruction?: string; targetId?: string }) => Promise<void>>(async () => {});
   /** Arka planda çalışan özel isim / yabancı terim çıkarım görevleri (proje silinince veya kapanışta iptal). */
   const entityRunsRef = useRef<Set<{ projectId: string; cancel: () => void }>>(new Set());
 
@@ -234,12 +275,24 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       resumeRef.current = null;
       multiResumeRef.current = null;
       setProc({ running: true, phase: "ai", progress: { done: 0, total: 1 }, error: null, live: [], sourceId, projectId: pid, resumable: false });
+      // 1. aşama önbelleği: kaynağın altyazısı değişmediyse taslak yeniden çıkarılmaz.
+      const cur = projectRef.current?.id === pid ? projectRef.current.sources.find((x) => x.id === sourceId) : undefined;
+      const sameRaw = !!cur && cur.transcriptRaw.trim() === text.trim();
       const pipeline = processTranscript(
         text,
         s,
         (segs: Segment[]) => setProc((p) => ({ ...p, live: segs })),
         (progress) => setProc((p) => ({ ...p, progress })),
-        { resume: o.resume?.state, kind, customPrompt: o.customPrompt, sourceMap: o.sourceMap, multi: o.multi },
+        {
+          resume: o.resume?.state,
+          kind,
+          customPrompt: o.customPrompt,
+          sourceMap: o.sourceMap,
+          multi: o.multi,
+          drafts: !o.resume && (kind ?? "transcript") === "transcript" && sameRaw ? cachedDraft(cur!) : undefined,
+          onDrafts: (parts) =>
+            void updateProject(pid, (p) => patchSource(p, sourceId, (x) => (x.transcriptRaw.trim() === text.trim() ? withDraft(x, text, parts) : x))).catch(() => {}),
+        },
       );
       runRef.current = pipeline;
       let historyPushed = o.resume?.historyPushed ?? false;
@@ -282,7 +335,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (runRef.current === pipeline) runRef.current = null;
       }
     },
-    [settingsRef, openSettings, bumpStage, extractEntitiesBg, updateProject, sourceGone],
+    [settingsRef, openSettings, bumpStage, extractEntitiesBg, updateProject, sourceGone, projectRef],
   );
 
   /** Çoklu video sentezini (plan + akıcı script yazımı) yürütür ve sonucu birleşik sekmeye yazar. */
@@ -311,12 +364,24 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         projectId: pid,
         resumable: false,
       });
+      // 1. aşama önbelleği: altyazısı değişmemiş kaynakların taslağı yeniden çıkarılmaz.
+      const cachedInputs = inputs.map((x) => {
+        const src = projectRef.current?.id === pid ? projectRef.current.sources.find((y) => y.id === x.sourceId) : undefined;
+        const drafts = src ? cachedDraft(src, x.transcript) : undefined;
+        return drafts ? { ...x, drafts } : x;
+      });
       const pipeline = processMultiVideo(
-        inputs,
+        o.resume ? inputs : cachedInputs,
         s,
         (segs: Segment[]) => setProc((p) => ({ ...p, live: segs })),
         (progress) => setProc((p) => ({ ...p, phase: progress.phase, progress: { done: progress.done, total: progress.total, label: progress.label } })),
-        { resume: o.resume?.state },
+        {
+          resume: o.resume?.state,
+          onDrafts: (sid, parts) => {
+            const t = inputs.find((x) => x.sourceId === sid)?.transcript ?? "";
+            void updateProject(pid, (p) => patchSource(p, sid, (x) => withDraft(x, t, parts))).catch(() => {});
+          },
+        },
       );
       runRef.current = pipeline;
       let historyPushed = o.resume?.historyPushed ?? false;
@@ -370,7 +435,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         if (runRef.current === pipeline) runRef.current = null;
       }
     },
-    [settingsRef, openSettings, bumpStage, extractEntitiesBg, updateProject, sourceGone],
+    [settingsRef, openSettings, bumpStage, extractEntitiesBg, updateProject, sourceGone, projectRef],
   );
 
   /** Açık projenin etkin kaynağı için AI işlemesi. */
@@ -487,7 +552,55 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         return;
       }
 
-      const { projectId: pid, sourceId, url, title: manualTitle } = job;
+      if (job.kind === "fetch") {
+        const { projectId: pid, items, merge } = job;
+        const first = items[0]?.sourceId ?? job.sourceId;
+        const label = (i: number) => (items.length > 1 ? `Altyazı çekiliyor (${i + 1}/${items.length})` : "Altyazı çekiliyor…");
+        setProc({ ...IDLE, running: true, phase: "transcript", progress: { done: 0, total: items.length, label: label(0) }, sourceId: first, projectId: pid });
+        let ok = 0;
+        let lastErr = "";
+        for (let i = 0; i < items.length; i++) {
+          if (opRef.current !== token) return;
+          const item = items[i];
+          setProc((prev) => ({ ...prev, progress: { done: i, total: items.length, label: label(i) } }));
+          try {
+            const tr = await api.fetchDefaultTranscript(item.url);
+            if (opRef.current !== token) return;
+            const title = tr.title?.trim() || "";
+            await updateProject(pid, (p) => {
+              const q = patchSource(p, item.sourceId, (s) => ({
+                ...s,
+                url: item.url,
+                transcriptRaw: tr.text,
+                title: s.title.trim() || title,
+                procLabel: `Altyazı: ${tr.lang}`,
+                fetchError: undefined,
+              }));
+              return title && NEW_TITLES.includes(q.title) ? { ...q, title } : q;
+            });
+            ok++;
+          } catch (e: any) {
+            if (opRef.current !== token) return;
+            lastErr = String(e?.message ?? e);
+            await updateProject(pid, (p) => patchSource(p, item.sourceId, (s) => ({ ...s, url: item.url, fetchError: lastErr }))).catch(() => {});
+          }
+        }
+        if (opRef.current !== token) return;
+        if (!ok) {
+          setProc({ ...IDLE, sourceId: first, projectId: pid, error: `Altyazı alınamadı: ${lastErr || "bilinmeyen hata"}` });
+          return;
+        }
+        if (ok < items.length) toast(`${items.length - ok} videonun altyazısı alınamadı`, "error");
+        setProc(IDLE);
+        if (merge) {
+          await mergeCoreRef.current(pid, merge.sourceIds ?? items.map((x) => x.sourceId), merge);
+          return;
+        }
+        toast(ok > 1 ? `${ok} videonun altyazısı alındı · AI ile işlemek için “Yeniden işle” menüsünü kullanın` : "Altyazı alındı · AI ile işlemek için “Yeniden işle” menüsünü kullanın");
+        return;
+      }
+
+      const { projectId: pid, sourceId, url, title: manualTitle, ai = true } = job;
       setProc({ ...IDLE, running: true, phase: "transcript", sourceId, projectId: pid });
       try {
         // Başarısız olsa da kaynak bağlantısını hatırlasın (Yeniden dene).
@@ -506,6 +619,12 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
           return title && NEW_TITLES.includes(q.title) ? { ...q, title } : q;
         });
         if (opRef.current !== token) return;
+        if (!ai) {
+          await updateProject(pid, (p) => patchSource(p, sourceId, (s) => ({ ...s, procLabel: `Altyazı: ${tr.lang}` })));
+          setProc(IDLE);
+          toast(`Altyazı alındı (${tr.lang}) · AI ile işlemek için “Yeniden işle” menüsünü kullanın`);
+          return;
+        }
         toast(projectRef.current?.id === pid ? `Altyazı alındı (${tr.lang})` : `“${title || url}” altyazısı alındı, işleniyor`);
         await run(pid, sourceId, tr.text, { label: `Altyazı: ${tr.lang}` });
       } catch (e: any) {
@@ -518,10 +637,10 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
 
   /** Bağlantıdan altyazı çekip işler; başka işlem sürüyorsa sıraya alır. */
   const fetchForSource = useCallback(
-    (sourceId: string, url: string, title?: string, projectId?: string) => {
+    (sourceId: string, url: string, title?: string, projectId?: string, ai = true) => {
       const pid = projectId ?? projectRef.current?.id;
       if (!pid) return;
-      const job: QueuedJob = { kind: "single", projectId: pid, sourceId, url, title };
+      const job: QueuedJob = { kind: "single", projectId: pid, sourceId, url, title, ai };
       if (procRef.current.running || queueRef.current.length) {
         if (queueRef.current.some((j) => j.sourceId === sourceId)) return toast("Bu bağlantı zaten sırada");
         setQ([...queueRef.current, job]);
@@ -555,6 +674,21 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     setQ(rest);
     void startFetch(next);
   }, [proc.running, queue, startFetch]);
+
+  /** Altyazıları (AI olmadan) çeker; `merge` verilirse ardından mevcut metinle artımlı birleştirme başlar. Meşgulse sıraya alır. */
+  const fetchSourcesOnly = useCallback(
+    (projectId: string, items: { sourceId: string; url: string }[], merge?: { instruction?: string; targetId?: string; sourceIds?: string[] }) => {
+      if (!items.length) return;
+      const job: QueuedJob = { kind: "fetch", projectId, sourceId: items[0].sourceId, items, merge };
+      if (procRef.current.running || queueRef.current.length) {
+        setQ([...queueRef.current, job]);
+        toast(`Sıraya eklendi (${queueRef.current.length}. sırada)`);
+        return;
+      }
+      void startFetch(job);
+    },
+    [startFetch, toast],
+  );
 
   /** Sıradaki bir işi çıkarır. */
   const dequeue = useCallback((sourceId: string) => setQ(queueRef.current.filter((j) => j.sourceId !== sourceId)), []);
@@ -671,6 +805,156 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
       await runMulti(pid, mixId, inputs, { label: `${inputs.length} video birleşimi`, customTitle });
     },
     [projectRef, settingsRef, openSettings, toast, mutate, updateProject, runMulti],
+  );
+  synthesizeRef.current = (id?: string) => synthesizeProject(id);
+
+  /**
+   * Artımlı birleştirme: mevcut anlatım metnini (birleşik sekme ya da işlenmiş tek kaynak) koruyarak yeni
+   * kaynak(lar)ın bilgisini yedirir. Sonuç hemen yazılmaz; fark görünümünde kullanıcı onayına sunulur.
+   * Mevcut metin yoksa tüm kaynaklardan sıfırdan birleştirme / tekli işleme yapılır.
+   */
+  const mergeCore = useCallback(
+    async (pid: string, sourceIds: string[], o: { instruction?: string; targetId?: string }) => {
+      const p = projectRef.current?.id === pid ? projectRef.current : null;
+      if (!p) return toast("Birleştirme için projenin açık olması gerekir", "error");
+      const cfg = settingsRef.current;
+      const newSet = new Set(sourceIds);
+      const target =
+        (o.targetId ? p.sources.find((x) => x.id === o.targetId && isMixedSource(x) && !isDerivedSource(x)) : undefined) ??
+        p.sources.find((x) => isMixedSource(x) && !isDerivedSource(x)) ??
+        null;
+      const act = activeSource(p);
+      const baseCands = rawSourcesOf(p).filter((x) => !newSet.has(x.id) && x.segments.length > 0);
+      const base = target?.segments.length ? null : (baseCands.find((x) => x.id === act.id) ?? baseCands[0] ?? null);
+      const baseSegs = target?.segments.length ? target.segments : (base?.segments ?? []);
+      const news = sourceIds
+        .map((id) => p.sources.find((x) => x.id === id))
+        .filter((x): x is Source => !!x && (!!x.transcriptRaw.trim() || x.segments.length > 0));
+      if (!news.length) return toast("Birleştirilecek kaynakta metin yok", "error");
+
+      if (!baseSegs.length) {
+        // Birleştirilecek mevcut metin yok: tüm kaynaklardan sıfırdan üret.
+        const ready = rawSourcesOf(p).filter((x) => x.transcriptRaw.trim() || x.segments.length > 0);
+        if (ready.length >= 2) return void (await synthesizeRef.current(target?.id));
+        const only = news[0];
+        if (only.transcriptRaw.trim()) await run(pid, only.id, only.transcriptRaw, { label: "Varsayılan istem" });
+        return;
+      }
+
+      const refs = target?.mixedFrom ?? (base ? [{ sourceId: base.id, tag: "V1" }] : []);
+      let n = maxTag(refs);
+      const inputs: MergeInput[] = news.map((x) => {
+        const transcript = x.transcriptRaw.trim() || segmentsToMarkdown(x.segments);
+        const tag = refs.find((r) => r.sourceId === x.id)?.tag ?? `V${++n}`;
+        return { sourceId: x.id, tag, title: x.title.trim() || sourceLabel(x, p.sources.indexOf(x)), transcript, drafts: cachedDraft(x, transcript) };
+      });
+      const holder = target?.id ?? base!.id;
+      const oldText = scriptTextOf(baseSegs);
+      resumeRef.current = null;
+      multiResumeRef.current = null;
+      setProc({ ...IDLE, running: true, phase: "ai", progress: { done: 0, total: 1, label: "Birleştirme hazırlanıyor…" }, sourceId: holder, projectId: pid });
+      const job = processMerge(oldText, inputs, cfg, () => {}, (progress) => setProc((prev) => ({ ...prev, progress })), {
+        instruction: o.instruction,
+        onDrafts: (sid, parts) => {
+          const t = inputs.find((x) => x.sourceId === sid)?.transcript ?? "";
+          void updateProject(pid, (q) => patchSource(q, sid, (x) => withDraft(x, t, parts))).catch(() => {});
+        },
+      });
+      runRef.current = job;
+      try {
+        const newText = await job.promise;
+        if (runRef.current !== job) return;
+        setProc(IDLE);
+        setMergeReview({
+          projectId: pid,
+          targetId: target?.id ?? null,
+          baseSourceId: base?.id ?? null,
+          sourceIds: news.map((x) => x.id),
+          instruction: o.instruction?.trim() ?? "",
+          oldText,
+          newText,
+        });
+      } catch (e: any) {
+        if (runRef.current !== job) return;
+        const msg = String(e?.message ?? e);
+        setProc({
+          ...IDLE,
+          sourceId: holder,
+          projectId: pid,
+          error: msg === "İptal edildi" ? "Birleştirme iptal edildi — mevcut metin korundu." : `Birleştirme hatası: ${msg} — mevcut metin korundu.`,
+        });
+      } finally {
+        if (runRef.current === job) runRef.current = null;
+      }
+    },
+    [projectRef, settingsRef, toast, run, updateProject],
+  );
+  mergeCoreRef.current = mergeCore;
+
+  /** Menüden: seçilen kaynakları mevcut metinle (isteğe bağlı talimatla) birleştirir; altyazısı eksikse önce çeker. */
+  const mergeSources = useCallback(
+    (sourceIds: string[], o: { instruction?: string; targetId?: string } = {}) => {
+      const p = projectRef.current;
+      if (!p || !sourceIds.length) return;
+      if (procRef.current.running) return toast("Önceki işlem bitince birleştirebilirsiniz", "error");
+      const cfg = settingsRef.current;
+      if (!aiReady(cfg, "transcript")) {
+        openSettings();
+        return toast(aiNotReadyMsg(cfg), "error");
+      }
+      const missing = sourceIds
+        .map((id) => p.sources.find((x) => x.id === id))
+        .filter((x): x is Source => !!x && !x.transcriptRaw.trim() && !x.segments.length && !!x.url.trim())
+        .map((x) => ({ sourceId: x.id, url: x.url.trim() }));
+      if (missing.length) return fetchSourcesOnly(p.id, missing, { ...o, sourceIds });
+      void mergeCore(p.id, sourceIds, o);
+    },
+    [projectRef, settingsRef, openSettings, toast, fetchSourcesOnly, mergeCore],
+  );
+
+  /** Fark görünümünde onaylanan birleştirmeyi uygular (önceki sürüm geçmişe girer). */
+  const acceptMerge = useCallback(
+    async (finalText?: string) => {
+      const r = mergeReview;
+      if (!r) return;
+      setMergeReview(null);
+      const segs = parseSegments(finalText ?? r.newText);
+      if (!segs.length) return toast("Birleştirilmiş metin boş", "error");
+      const label = `Birleştirme: +${r.sourceIds.length} kaynak`;
+      await updateProject(r.projectId, (p) => {
+        const target = r.targetId ? p.sources.find((x) => x.id === r.targetId) : undefined;
+        if (target) {
+          const refs = [...(target.mixedFrom ?? [])];
+          for (const id of r.sourceIds) if (!refs.some((x) => x.sourceId === id)) refs.push({ sourceId: id, tag: `V${maxTag(refs) + 1}` });
+          return { ...patchSource(p, target.id, (src) => ({ ...applyProcessed(src, segs, label), mixedFrom: refs })), activeSourceId: target.id };
+        }
+        const ids = [r.baseSourceId, ...r.sourceIds].filter((x): x is string => !!x && p.sources.some((y) => y.id === x));
+        const mix = applyProcessed(makeMixedSource(ids.map((id, i) => ({ sourceId: id, tag: `V${i + 1}` })), "Birleşik Script"), segs, label);
+        return { ...p, sources: [mix, ...p.sources], activeSourceId: mix.id };
+      });
+      bumpStage(r.projectId, "processed");
+      extractEntitiesBg(r.projectId, segs);
+      toast("Birleştirme uygulandı");
+    },
+    [mergeReview, updateProject, bumpStage, extractEntitiesBg, toast],
+  );
+
+  /** Birleştirmeyi reddeder; metin değişmez (çıkarılan taslaklar önbellekte kalır, tekrar denemek ucuzdur). */
+  const rejectMerge = useCallback(() => {
+    if (!mergeReview) return;
+    setMergeReview(null);
+    toast("Birleştirme reddedildi — metin değişmedi");
+  }, [mergeReview, toast]);
+
+  /** Fark görünümünden farklı bir talimatla yeniden üretir. */
+  const retryMerge = useCallback(
+    (instruction: string) => {
+      const r = mergeReview;
+      if (!r) return;
+      setMergeReview(null);
+      void mergeCore(r.projectId, r.sourceIds, { instruction, targetId: r.targetId ?? undefined });
+    },
+    [mergeReview, mergeCore],
   );
 
   /**
@@ -1054,13 +1338,24 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
 
   /** Boş projede birden fazla link yapıştırıldıysa tüm kaynakları oluşturup tek scriptte sentezler. */
   const fetchUrlsActive = useCallback(
-    (urls: string[], title?: string) => {
+    (urls: string[], title?: string, opts: { ai?: boolean } = {}) => {
       const p = projectRef.current;
       if (!p || !urls.length) return;
-      if (urls.length === 1) return fetchForSource(activeSource(p).id, urls[0], title);
+      const ai = opts.ai ?? true;
+      if (urls.length === 1) return fetchForSource(activeSource(p).id, urls[0], title, undefined, ai);
       const act = activeSource(p);
       const firstEmpty = !act.url.trim() && !act.transcriptRaw.trim() && !act.segments.length && !isMixedSource(act);
       const created = urls.map((u, i) => (i === 0 && firstEmpty ? { ...act, url: u } : makeSource(u, "")));
+      if (!ai) {
+        // Yalnızca videolar eklenir; birleştirme sonradan "Yeniden işle → Kaynakları birleştir" ile yapılır.
+        mutate((cur) => {
+          const rest = firstEmpty ? cur.sources.filter((s) => s.id !== act.id) : cur.sources;
+          const q = { ...cur, sources: [...rest, ...created], activeSourceId: created[0].id };
+          return title?.trim() && NEW_TITLES.includes(q.title) ? { ...q, title: title.trim() } : q;
+        });
+        fetchSourcesOnly(p.id, created.map((s) => ({ sourceId: s.id, url: s.url })));
+        return;
+      }
       const refs = created.map((s, i) => ({ sourceId: s.id, tag: `V${i + 1}` }));
       const mix = makeMixedSource(refs, "Birleşik Script");
       mutate((cur) => {
@@ -1074,7 +1369,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         title,
       );
     },
-    [projectRef, fetchForSource, mutate, fetchMultiForProject],
+    [projectRef, fetchForSource, mutate, fetchMultiForProject, fetchSourcesOnly],
   );
 
   /** Yeni kaynak ekler, etkinleştirir ve altyazısını çekip işler. */
@@ -1089,9 +1384,10 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
 
   /** Birden fazla yeni video kaynağı ekleyip mevcut projedeki tüm videolarla birleştirmeyi başlatır. */
   const addSourcesFromUrls = useCallback(
-    (urls: string[], title?: string) => {
+    (urls: string[], title?: string, opts: { ai?: boolean; instruction?: string } = {}) => {
       const p = projectRef.current;
       if (!p || !urls.length) return;
+      const ai = opts.ai ?? true;
       const existingRaws = rawSourcesOf(p).filter((s) => s.url.trim() || s.transcriptRaw.trim() || s.segments.length > 0);
       const existingIds = new Set(existingRaws.map((s) => videoIdOf(s.url)).filter((v): v is string => !!v));
       const existingUrls = new Set(existingRaws.map((s) => s.url.trim()).filter(Boolean));
@@ -1108,6 +1404,22 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         });
       if (!freshUrls.length) {
         toast("Bu video(lar) projede zaten ekli", "info");
+        return;
+      }
+      const hasScript =
+        p.sources.some((s) => isMixedSource(s) && !isDerivedSource(s) && s.segments.length > 0) || existingRaws.some((s) => s.segments.length > 0);
+      if (!ai || hasScript) {
+        const added = freshUrls.map((u) => makeSource(u, freshUrls.length === 1 ? (title?.trim() ?? "") : ""));
+        const items = added.map((s) => ({ sourceId: s.id, url: s.url }));
+        if (!ai) {
+          // Yalnızca altyazı: AI sonradan elle çalıştırılır.
+          mutate((cur) => ({ ...cur, sources: [...cur.sources, ...added], activeSourceId: added[0].id }));
+          fetchSourcesOnly(p.id, items);
+        } else {
+          // Mevcut metin var: her şeyi baştan yazmak yerine yalnız yeni kaynaklar artımlı birleştirilir (onaylı).
+          mutate((cur) => ({ ...cur, sources: [...cur.sources, ...added] }));
+          fetchSourcesOnly(p.id, items, { instruction: opts.instruction, sourceIds: added.map((s) => s.id) });
+        }
         return;
       }
       if (freshUrls.length === 1 && existingRaws.length === 0) return addSourceFromUrl(freshUrls[0], title);
@@ -1133,7 +1445,7 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
         void synthesizeProject(mix.id, title);
       }
     },
-    [projectRef, addSourceFromUrl, mutate, fetchMultiForProject, synthesizeProject, toast],
+    [projectRef, addSourceFromUrl, mutate, fetchMultiForProject, fetchSourcesOnly, synthesizeProject, toast],
   );
 
   /** Yapıştırılan metni AI'a göndermeden, olduğu gibi kaynağın metni yapar; proje adı yoksa başlığı alır. */
@@ -1154,12 +1466,23 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
 
   /** Yapıştırılan metinle yeni kaynak ekler ve etkinleştirir. */
   const addSourceFromText = useCallback(
-    (text: string, title?: string) => {
+    (text: string, title?: string, opts: { ai?: boolean; instruction?: string } = {}) => {
       if (!text.trim()) return;
+      const p = projectRef.current;
+      const hasScript =
+        !!p &&
+        (p.sources.some((s) => isMixedSource(s) && !isDerivedSource(s) && s.segments.length > 0) ||
+          rawSourcesOf(p).some((s) => s.segments.length > 0));
       const src = makeSource("", "");
-      mutate((p) => putText(addSource(p, src), src.id, text, title));
+      if ((opts.ai ?? true) && hasScript) {
+        // Mevcut metinle artımlı birleştir: kullanıcı yeni sekmeye değil, birleşik metne bakmaya devam eder.
+        mutate((q) => ({ ...putText(addSource(q, src), src.id, text, title), activeSourceId: q.activeSourceId }));
+        mergeSources([src.id], { instruction: opts.instruction });
+        return;
+      }
+      mutate((q) => putText(addSource(q, src), src.id, text, title));
     },
-    [mutate],
+    [mutate, projectRef, mergeSources],
   );
 
   /** "Başka altyazı seç…": etkin kaynağın altyazı listesini getirir ve seçici açar. */
@@ -1250,6 +1573,12 @@ export function usePipeline({ projectRef, mutate, updateProject, settingsRef, to
     queue,
     subPick,
     setSubPick,
+    mergeReview,
+    mergeSources,
+    acceptMerge,
+    rejectMerge,
+    retryMerge,
+    fetchSourcesOnly,
     cancelRun,
     reset,
     cancel,

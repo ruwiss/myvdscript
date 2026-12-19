@@ -5,6 +5,7 @@ import {
   groupDrafts,
   MultiPipelineError,
   PipelineError,
+  processMerge,
   processMultiVideo,
   processTranscript,
   RETRY_DELAYS,
@@ -14,7 +15,7 @@ import {
   type MultiVideoInput,
   type PipelineDeps,
 } from "./pipeline";
-import { CLARIFY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, EXTRACT_SYSTEM_PROMPT, MULTI_OUTLINE_SYSTEM_PROMPT, MULTI_SYNTHESIS_SYSTEM_PROMPT } from "./prompts";
+import { CLARIFY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, EXTRACT_SYSTEM_PROMPT, MERGE_SYSTEM_PROMPT, MULTI_OUTLINE_SYSTEM_PROMPT, MULTI_SYNTHESIS_SYSTEM_PROMPT } from "./prompts";
 import { chunkByHeadings, chunkText } from "./segmentParser";
 import type { Settings } from "./types";
 
@@ -398,5 +399,101 @@ describe("işleme hattı: özel istemler ve göreve özel modeller", () => {
     };
     await processTranscript("### [KONU: A]\n\nKarmaşık.", customSettings, noop, noop, { deps, kind: "clarify" }).promise;
     expect(modelsUsed).toEqual(["clarify-fast"]);
+  });
+});
+
+describe("taslak önbelleği", () => {
+  it("tek videoda önbellek verilirse bilgi çıkarımı atlanır; yeni taslak onDrafts ile bildirilir", async () => {
+    const cachedCalls: string[] = [];
+    await processTranscript("[00:00] Tek parca.", settings, noop, noop, {
+      drafts: ["- önbellek"],
+      deps: { chat: ((o: { system: string; user: string }) => (cachedCalls.push(o.system), ok(body(0)))) as PipelineDeps["chat"] },
+    }).promise;
+    expect(cachedCalls).toEqual([DEFAULT_SYSTEM_PROMPT]);
+
+    const got: string[][] = [];
+    const f = fake([() => ok("- yeni"), () => ok(body(0))]);
+    await processTranscript("[00:00] Tek parca.", settings, noop, noop, { deps: f.deps, onDrafts: (d) => got.push(d) }).promise;
+    expect(got).toEqual([["- yeni"]]);
+  });
+
+  it("çoklu videoda önbelleği olan kaynak tekrar çıkarılmaz", async () => {
+    const systems: string[] = [];
+    const fresh: string[] = [];
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { system: string }) => {
+        systems.push(o.system);
+        if (o.system === EXTRACT_SYSTEM_PROMPT) return ok("- V2 taze");
+        if (o.system === MULTI_OUTLINE_SYSTEM_PROMPT) return ok("BAŞLIK: T\nBÖLÜMLER:\n1. A | Kaynaklar: V1, V2 | Odak: x");
+        return ok("Metin.");
+      }) as PipelineDeps["chat"],
+    };
+    await processMultiVideo(
+      [
+        { sourceId: "s1", tag: "V1", title: "A", transcript: "[00:01] a.", drafts: ["- V1 önbellek"] },
+        { sourceId: "s2", tag: "V2", title: "B", transcript: "[00:01] b." },
+      ],
+      settings,
+      noop,
+      noop,
+      { deps, onDrafts: (sid) => fresh.push(sid) },
+    ).promise;
+    expect(systems.filter((x) => x === EXTRACT_SYSTEM_PROMPT)).toHaveLength(1);
+    expect(fresh).toEqual(["s2"]);
+  });
+});
+
+describe("artımlı birleştirme", () => {
+  const input = { sourceId: "n1", tag: "V3", title: "Yeni Video", transcript: "[00:10] Yeni bilgi.\n[05:00] Başka kısım." };
+
+  it("yalnız yeni kaynağın taslağını çıkarır ve mevcut metinle birleştirir", async () => {
+    const reqs: { system: string; user: string }[] = [];
+    const cached: string[] = [];
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { system: string; user: string }) => {
+        reqs.push(o);
+        return ok(reqs.length === 1 ? "- yeni bilgi" : "Eski metin.\n\nYeni bilgi eklendi.");
+      }) as PipelineDeps["chat"],
+    };
+    const out = await processMerge("Eski metin.", [input], settings, noop, noop, { deps, onDrafts: (sid) => cached.push(sid) }).promise;
+    expect(reqs.map((r) => r.system)).toEqual([EXTRACT_SYSTEM_PROMPT, MERGE_SYSTEM_PROMPT]);
+    expect(reqs[0].user).not.toContain("[00:10]");
+    expect(reqs[1].user).toContain("MEVCUT ANLATIM METNİ:\n\nEski metin.");
+    expect(reqs[1].user).toContain("YENİ KAYNAK V3: Yeni Video");
+    expect(reqs[1].user).not.toContain("Başka kısım");
+    expect(out).toBe("Eski metin.\n\nYeni bilgi eklendi.");
+    expect(cached).toEqual(["n1"]);
+  });
+
+  it("önbellek varsa çıkarımı atlar; talimat varsa önbelleği kullanmaz, zamanlı ve odaklı çıkarır", async () => {
+    const reqs: { system: string; user: string }[] = [];
+    const deps: Partial<PipelineDeps> = {
+      chat: ((o: { system: string; user: string }) => (reqs.push(o), ok("çıktı"))) as PipelineDeps["chat"],
+    };
+    await processMerge("Eski.", [{ ...input, drafts: ["- önbellek"] }], settings, noop, noop, { deps }).promise;
+    expect(reqs.map((r) => r.system)).toEqual([MERGE_SYSTEM_PROMPT]);
+    expect(reqs[0].user).toContain("- önbellek");
+
+    reqs.length = 0;
+    const cached: string[] = [];
+    await processMerge("Eski.", [{ ...input, drafts: ["- önbellek"] }], settings, noop, noop, {
+      deps,
+      instruction: "Sadece 5. dakikadan sonrasını al",
+      onDrafts: (sid) => cached.push(sid),
+    }).promise;
+    expect(reqs[0].system).toBe(EXTRACT_SYSTEM_PROMPT);
+    expect(reqs[0].user).toContain("KULLANICI TALİMATI");
+    expect(reqs[0].user).toContain("[00:10]");
+    expect(reqs[1].user).toContain("KULLANICI TALİMATI (öncelikli):\nSadece 5. dakikadan sonrasını al");
+    expect(cached).toEqual([]); // odaklı taslak önbelleğe yazılmaz
+  });
+
+  it("iptal edilince 'İptal edildi' ile sonuçlanır", async () => {
+    const run = processMerge("Eski.", [input], settings, noop, noop, {
+      deps: { chat: (() => fail("ağ")) as PipelineDeps["chat"], sleep: () => new Promise<void>(() => {}) },
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    run.cancel();
+    await expect(run.promise).rejects.toThrow("İptal edildi");
   });
 });

@@ -25,14 +25,35 @@ const RECENT_LINES = 6;
 /** Kayan satır örtüşmesinde en az bu kadar kelime eşleşmeli (satırın tamamı daha kısaysa onun uzunluğu). */
 const MIN_OVERLAP = 2;
 
-export function cleanTranscript(raw: string): string {
+/** `[dk:sn]` / `[sa:dk:sn]` / `[V1 dk:sn]` işaretinden saniye; yoksa null. */
+function lineTime(line: string): number | null {
+  const m = /\[(?:(?:V|Video\s*)\d{1,2}\s*[:\-–—]?\s*)?(\d{1,2}(?::\d{2}){1,2})(?:[.,]\d+)?\]/i.exec(line);
+  if (!m) return null;
+  return m[1].split(":").reduce((t, x) => t * 60 + Number(x), 0);
+}
+
+const fmtTime = (sec: number) => {
+  const t = Math.max(0, Math.floor(sec));
+  const h = Math.floor(t / 3600);
+  const mm = String(Math.floor((t % 3600) / 60)).padStart(2, "0");
+  const ss = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+/**
+ * `keepTimes`: her paragrafın başına, ilk satırının zamanını `[dk:sn]` olarak yazar (satır başına değil).
+ * Kullanıcı "videonun 5-8. dakikalarını al" gibi bir talimat verdiğinde modelin kısmı bulabilmesi içindir.
+ */
+export function cleanTranscript(raw: string, opts: { keepTimes?: boolean } = {}): string {
   const words: string[] = [];
   const keys: string[] = [];
+  const times: (number | null)[] = [];
   const recent: string[] = [];
 
   for (const rawLine of raw.replace(/\r\n?/g, "\n").split("\n")) {
     if (VTT_CUE_LINE.test(rawLine) || HEADER_LINE.test(rawLine.trim())) continue;
     if (/^\s*\d+\s*$/.test(rawLine)) continue; // SRT/VTT sıra numarası
+    const t = lineTime(rawLine);
     const line = rawLine
       .replace(INLINE_TAG, " ")
       .replace(TIME_MARK, " ")
@@ -72,25 +93,31 @@ export function cleanTranscript(raw: string): string {
     for (let j = overlap; j < lw.length; j++) {
       words.push(lw[j]);
       keys.push(lk[j]);
+      times.push(t);
     }
   }
 
   // Art arda tekrarlanan tek kelimeleri ("the the", "bu bu") tek kelimeye indir.
-  const dedup: string[] = [];
+  const dedup: { w: string; t: number | null }[] = [];
   for (let i = 0; i < words.length; i++) {
     if (i > 0 && keys[i] && keys[i] === keys[i - 1] && !/[.!?…,;:]$/.test(words[i - 1])) continue;
-    dedup.push(words[i]);
+    dedup.push({ w: words[i], t: times[i] });
   }
 
   const paras: string[] = [];
   let cur = "";
-  for (const w of dedup) {
+  let curT: number | null = null;
+  const flush = () => {
+    if (!cur) return;
+    paras.push(opts.keepTimes && curT != null ? `[${fmtTime(curT)}] ${cur}` : cur);
+    cur = "";
+    curT = null;
+  };
+  for (const { w, t } of dedup) {
+    if (!cur) curT = t;
     cur = cur ? `${cur} ${w}` : w;
-    if ((cur.length >= PARA_SOFT && /[.!?…]["')»”]?$/.test(w)) || cur.length >= PARA_HARD) {
-      paras.push(cur);
-      cur = "";
-    }
+    if ((cur.length >= PARA_SOFT && /[.!?…]["')»”]?$/.test(w)) || cur.length >= PARA_HARD) flush();
   }
-  if (cur) paras.push(cur);
+  flush();
   return paras.join("\n\n");
 }

@@ -112,6 +112,11 @@ export interface Source {
   mixedFrom?: { sourceId: string; tag: string }[];
   /** Çoklu altyazı çekiminde bu kaynak başarısız olduysa son hata mesajı. */
   fetchError?: string;
+  /**
+   * 1. aşama (bilgi çıkarımı) önbelleği: `key` altyazının ve çıkarım isteminin özetidir; değişmedikçe
+   * yeniden birleştirme / artımlı birleştirme bu taslağı tekrar AI'a çıkartmadan kullanır.
+   */
+  draft?: { key: string; parts: string[] };
 }
 
 /** Ses kaydının kelimesi: zamanlar kaydın başına göre (sn). */

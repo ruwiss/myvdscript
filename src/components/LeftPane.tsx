@@ -8,7 +8,7 @@ import { speak } from "../lib/speech";
 import { VOICE_RECORD_EVENT } from "../lib/voice";
 import type { Insight, ProcState, Project, SavedPrompt, SavedPromptTarget, SentenceMark, Segment, Settings, Source } from "../lib/types";
 import { extractVideoLinks, getVideoState, subscribeVideo, videoIdOf } from "../lib/youtube";
-import { PromptDialog } from "./Dialogs";
+import { AiCheck, PromptDialog } from "./Dialogs";
 import { CustomPromptDialog } from "./CustomPromptDialog";
 import { aiNotReadyMsg, aiReady, modelForTask } from "../lib/ai";
 import { InsightCard } from "./InsightCard";
@@ -18,6 +18,7 @@ import { PaneSearchBar, renderHighlightedText, SearchIcon, usePaneSearch } from 
 import { clampMatchIndex, findMatchesInText, type IndexedMatch, type PaneSearchRequest } from "../lib/paneSearch";
 import { findEntityRangesInText, resolveLeftEntities, type EntityMatch } from "../lib/leftEntities";
 import { LeftReplaceDialog } from "./LeftReplaceDialog";
+import { MergeSourcesDialog } from "./MergeDialogs";
 
 /** Seslendirme tek seferde en fazla bu kadar karakteri okur (sağ panelle aynı sınır). */
 const SPEAK_MAX_CHARS = 200;
@@ -44,19 +45,21 @@ interface Props {
   onCancel: () => void;
   onResume: () => void;
   /** Etkin (boş) kaynak için bağlantı + isteğe bağlı başlıkla başlat (tek ya da çoklu link). */
-  onFetchUrls: (urls: string[], title?: string) => void;
+  onFetchUrls: (urls: string[], title?: string, opts?: AddOpts) => void;
   onSelectSource: (id: string) => void;
-  onAddUrls: (urls: string[], title?: string) => void;
-  /** Projedeki tüm kaynak videoları tek akıcı scriptte birleştirir. */
+  onAddUrls: (urls: string[], title?: string, opts?: AddOpts) => void;
+  /** Projedeki tüm kaynak videoları tek akıcı scriptte (sıfırdan) birleştirir. */
   onSynthesize: () => void;
-  /** Orta panelde oynatılan kaynak videonun kimliği (çoklu scriptte geçiş için). */
+  /** Seçilen kaynakları mevcut metinle artımlı birleştirir (sonuç onaya sunulur). */
+  onMergeSources: (sourceIds: string[], opts: { instruction?: string; targetId?: string }) => void;
+  /** Orta panelde oynatılan kaynak videonun kimliği (çoklu scriptte cümle vurgusu için). */
   activeVideoSourceId: string | null;
   onSelectMixVideo: (sourceId: string) => void;
   /** Verilen kaynak videoda belirtilen saniye aralığını oynatır (gerekirse video panelini o videoya geçirir). */
   onPlayMark: (sourceId: string, from: number, to?: number) => void;
   /** Etkin (boş) kaynak için yapıştırılan metinle başlat. */
   onFetchText: (text: string, title?: string) => void;
-  onAddTextSource: (text: string, title?: string) => void;
+  onAddTextSource: (text: string, title?: string, opts?: AddOpts) => void;
   onRemoveSource: (id: string) => void;
   onPickSubtitle: () => void;
   onRestore: (index: number) => void;
@@ -64,6 +67,37 @@ interface Props {
   /** Projedeki tüm sol panel metinlerinde büyük/küçük harf duyarsız bul-değiştir uygular. */
   onReplaceLeft: (find: string, replacement: string) => void;
   searchRequest?: PaneSearchRequest | null;
+}
+
+/** Kaynak eklerken: AI çalışsın mı, mevcut metinle birleştirilirken özel talimat. */
+export interface AddOpts {
+  ai?: boolean;
+  instruction?: string;
+}
+
+/** Form altındaki AI seçeneği: `merge` ise mevcut metinle birleştirme talimatı da sorulur. */
+interface AiOption {
+  label: string;
+  hint?: string;
+  merge?: boolean;
+}
+
+function AiOptionFields({ opt, ai, setAi, instruction, setInstruction }: { opt: AiOption; ai: boolean; setAi: (v: boolean) => void; instruction: string; setInstruction: (v: string) => void }) {
+  return (
+    <div className="ai-opt">
+      <AiCheck checked={ai} onChange={setAi} label={opt.label} hint={opt.hint} />
+      {opt.merge && ai && (
+        <textarea
+          className="input ai-opt-instr"
+          rows={2}
+          spellCheck={false}
+          placeholder="Birleştirme talimatı (isteğe bağlı) — ör. “Sadece 4:30–9:00 arasındaki benchmark kısmını al”, “Yalnızca örnekleri ekle, girişe dokunma”"
+          value={instruction}
+          onChange={(e) => setInstruction(e.target.value)}
+        />
+      )}
+    </div>
+  );
 }
 
 interface Sel {
@@ -211,20 +245,25 @@ function LinkForm({
   initialTitle = "",
   submitLabel,
   autoFocus,
+  aiOption,
   onSubmit,
 }: {
   initialUrl?: string;
   initialTitle?: string;
   submitLabel: string;
   autoFocus?: boolean;
-  onSubmit: (urls: string[], title?: string) => void;
+  aiOption?: AiOption;
+  onSubmit: (urls: string[], title?: string, opts?: AddOpts) => void;
 }) {
   const [url, setUrl] = useState(initialUrl);
   const [title, setTitle] = useState(initialTitle);
+  const [ai, setAi] = useState(true);
+  const [instruction, setInstruction] = useState("");
   const parsed = useMemo(() => extractVideoLinks(url), [url]);
   const urls = parsed.links.length ? parsed.links.map((x) => x.url) : url.trim() ? [url.trim()] : [];
   const multi = parsed.links.length > 1;
-  const go = () => urls.length && onSubmit(urls, title.trim() || undefined);
+  const useAi = !aiOption || ai;
+  const go = () => urls.length && onSubmit(urls, title.trim() || undefined, { ai: useAi, instruction: instruction.trim() || undefined });
   return (
     <div className="link-start-wrap">
       <div className="link-start">
@@ -246,12 +285,16 @@ function LinkForm({
           onKeyDown={(e) => e.key === "Enter" && go()}
         />
         <button className="btn primary" disabled={!urls.length} onClick={go}>
-          {multi ? `${parsed.links.length} videoyu birleştir` : submitLabel}
+          {multi ? (useAi && !aiOption?.merge ? `${parsed.links.length} videoyu birleştir` : `${parsed.links.length} videoyu ekle`) : submitLabel}
         </button>
       </div>
+      {aiOption && <AiOptionFields opt={aiOption} ai={ai} setAi={setAi} instruction={instruction} setInstruction={setInstruction} />}
       {multi && (
         <div className="multi-link-summary compact">
-          <span className="multi-link-count">{parsed.links.length} video algılandı · Tek script olarak birleştirilecek</span>
+          <span className="multi-link-count">
+            {parsed.links.length} video algılandı ·{" "}
+            {!useAi ? "Yalnızca eklenecek" : aiOption?.merge ? "Mevcut metinle birleştirilecek" : "Tek script olarak birleştirilecek"}
+          </span>
           {parsed.duplicateCount > 0 && <span className="muted">{parsed.duplicateCount} tekrar atlandı</span>}
         </div>
       )}
@@ -263,15 +306,19 @@ function LinkForm({
 function TextForm({
   submitLabel,
   autoFocus,
+  aiOption,
   onSubmit,
 }: {
   submitLabel: string;
   autoFocus?: boolean;
-  onSubmit: (text: string, title?: string) => void;
+  aiOption?: AiOption;
+  onSubmit: (text: string, title?: string, opts?: AddOpts) => void;
 }) {
   const [text, setText] = useState("");
   const [title, setTitle] = useState("");
-  const go = () => text.trim() && onSubmit(text.trim(), title.trim() || undefined);
+  const [ai, setAi] = useState(true);
+  const [instruction, setInstruction] = useState("");
+  const go = () => text.trim() && onSubmit(text.trim(), title.trim() || undefined, { ai: !!aiOption && ai, instruction: instruction.trim() || undefined });
   return (
     <div className="text-start">
       <input
@@ -290,6 +337,7 @@ function TextForm({
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && go()}
       />
+      {aiOption && <AiOptionFields opt={aiOption} ai={ai} setAi={setAi} instruction={instruction} setInstruction={setInstruction} />}
       <div className="text-start-foot">
         <span className="muted">{text.trim() ? `${text.trim().length.toLocaleString("tr-TR")} karakter · ` : ""}Ctrl+Enter</span>
         <button className="btn primary" disabled={!text.trim()} onClick={go}>
@@ -306,6 +354,8 @@ function SourceForm({
   initialTitle,
   submitLabel,
   autoFocus,
+  urlAi,
+  textAi,
   onUrls,
   onText,
 }: {
@@ -313,8 +363,12 @@ function SourceForm({
   initialTitle?: string;
   submitLabel: string;
   autoFocus?: boolean;
-  onUrls: (urls: string[], title?: string) => void;
-  onText: (text: string, title?: string) => void;
+  /** Video bağlantısı için AI seçeneği. */
+  urlAi?: AiOption;
+  /** Metin için AI seçeneği (yalnızca mevcut metinle birleştirmede). */
+  textAi?: AiOption;
+  onUrls: (urls: string[], title?: string, opts?: AddOpts) => void;
+  onText: (text: string, title?: string, opts?: AddOpts) => void;
 }) {
   const [mode, setMode] = useState<"url" | "text">("url");
   return (
@@ -328,9 +382,9 @@ function SourceForm({
         </button>
       </div>
       {mode === "url" ? (
-        <LinkForm initialUrl={initialUrl} initialTitle={initialTitle} submitLabel={submitLabel} autoFocus={autoFocus} onSubmit={onUrls} />
+        <LinkForm initialUrl={initialUrl} initialTitle={initialTitle} submitLabel={submitLabel} autoFocus={autoFocus} aiOption={urlAi} onSubmit={onUrls} />
       ) : (
-        <TextForm submitLabel={submitLabel} autoFocus onSubmit={onText} />
+        <TextForm submitLabel={submitLabel} autoFocus aiOption={textAi} onSubmit={onText} />
       )}
     </div>
   );
@@ -359,6 +413,7 @@ export function LeftPane({
   onSelectSource,
   onAddUrls,
   onSynthesize,
+  onMergeSources,
   activeVideoSourceId,
   onSelectMixVideo,
   onPlayMark,
@@ -734,23 +789,31 @@ export function LeftPane({
     : source.promptFrom && source.promptText
       ? { label: "Bu istemle yeniden işle", sub: source.promptTarget === "raw" ? "Ham transkript üzerinden tekrar üret" : "İşlenmiş metin üzerinden tekrar üret" }
       : mixed
-        ? { label: "Yeniden birleştir", sub: "Tüm kaynaklardan yeniden sentezle" }
-        : { label: "Yeniden işle", sub: "Varsayılan istemle" };
-  const mixLegend = useMemo(() => {
-    if (!mixed) return [];
-    return (source.mixedFrom ?? [])
-      .map((ref) => {
-        const s = project.sources.find((x) => x.id === ref.sourceId);
-        if (!s) return null;
-        return { tag: ref.tag, source: s, title: s.title.trim() || sourceLabel(s, project.sources.indexOf(s)) };
-      })
-      .filter((x): x is { tag: string; source: Source; title: string } => !!x);
-  }, [mixed, source.mixedFrom, project.sources]);
+        ? { label: "Sıfırdan yeniden birleştir", sub: "Tüm kaynaklardan yeniden yaz (taslaklar önbellekten)" }
+        : segments.length
+          ? { label: "Yeniden işle", sub: "Varsayılan istemle" }
+          : { label: "AI ile senaryoya dönüştür", sub: "Bilgi çıkarımı + senaryo yazımı" };
   const failedSources = useMemo(
     () => (mixed ? rawSources.filter((s) => !!s.fetchError && !s.transcriptRaw.trim()) : []),
     [mixed, rawSources],
   );
   const showTabs = project.sources.length > 1 || !!source.url || hasContent;
+  /** Birleşik sekmedeki kaynakların V1/V2 etiketleri (sekmelerde rozet). */
+  const mixRefTag = useMemo(() => {
+    const m = new Map<string, string>();
+    const mix = project.sources.find((s) => isMixedSource(s) && !isDerivedSource(s));
+    for (const r of mix?.mixedFrom ?? []) m.set(r.sourceId, r.tag);
+    return m;
+  }, [project.sources]);
+  /** Artımlı birleştirmenin hedefi: birleşik sekme (metni varsa) ya da işlenmiş bir kaynak. */
+  const mixTarget = project.sources.find((s) => isMixedSource(s) && !isDerivedSource(s) && s.segments.length > 0) ?? null;
+  const hasScriptTarget = !!mixTarget || rawSources.some((s) => s.segments.length > 0);
+  const mergeCandidates = useMemo(() => {
+    const inMix = new Set((mixTarget?.mixedFrom ?? []).map((r) => r.sourceId));
+    const baseId = mixTarget ? null : (rawSources.find((s) => s.id === source.id && s.segments.length) ?? rawSources.find((s) => s.segments.length))?.id;
+    return rawSources.filter((s) => !inMix.has(s.id) && s.id !== baseId && (s.url.trim() || s.transcriptRaw.trim() || s.segments.length > 0));
+  }, [mixTarget, rawSources, source.id]);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const history = source.history ?? [];
   const fmtTime = (t: number) => new Date(t).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const closeMenu = () => setProcMenu(false);
@@ -802,8 +865,12 @@ export function LeftPane({
         ) : (
           (hasContent || !!source.url || mixed) && (
             <div className="dropdown" ref={procRef}>
-              <button className="btn small" onClick={() => setProcMenu(!procMenu)} title="Altyazıyı AI ile yeniden işle">
-                Yeniden işle ▾
+              <button
+                className={"btn small" + (!segments.length && (source.transcriptRaw.trim() || canSynthesize) ? " primary" : "")}
+                onClick={() => setProcMenu(!procMenu)}
+                title={segments.length ? "Metni AI ile yeniden işle, birleştir veya özel istemle çalıştır" : "Altyazıyı AI ile işle veya kaynakları birleştir"}
+              >
+                {segments.length ? "Yeniden işle ▾" : "AI ile işle ▾"}
               </button>
               {procMenu && (
                 <div className="menu right proc-menu">
@@ -815,6 +882,26 @@ export function LeftPane({
                       }}
                     >
                       {reprocessMeta.label} <span className="muted">{reprocessMeta.sub}</span>
+                    </button>
+                  )}
+                  {hasScriptTarget && mergeCandidates.length > 0 && (
+                    <button
+                      onClick={() => {
+                        closeMenu();
+                        setMergeOpen(true);
+                      }}
+                    >
+                      Kaynakları mevcut metne ekle… <span className="muted">{mergeCandidates.length} kaynak · talimatlı, onaylı birleştirme</span>
+                    </button>
+                  )}
+                  {canSynthesize && !mixed && !hasMixedTab && (
+                    <button
+                      onClick={() => {
+                        closeMenu();
+                        onSynthesize();
+                      }}
+                    >
+                      Tüm kaynakları birleştir <span className="muted">Tek senaryo olarak sıfırdan</span>
                     </button>
                   )}
                   {(canUseRaw || canUseProcessed) && (
@@ -915,98 +1002,64 @@ export function LeftPane({
       </div>
       {showTabs && (
         <div className="source-tabs" role="tablist">
-          {project.sources.map((s, i) => {
-            const tabMixed = isMixedSource(s);
-            const tabErr = !!s.fetchError && !s.transcriptRaw.trim();
-            return (
-              <div
-                key={s.id}
-                className={
-                  "source-tab" +
-                  (s.id === source.id ? " on" : "") +
-                  (proc.running && proc.sourceId === s.id ? " busy" : "") +
-                  (tabMixed ? " mix" : "") +
-                  (tabErr ? " err" : "")
-                }
-              >
-                <button
-                  className="source-tab-btn"
-                  role="tab"
-                  aria-selected={s.id === source.id}
-                  title={
-                    tabErr
-                      ? `${sourceLabel(s, i)}\nHata: ${s.fetchError}`
-                      : s.url
-                        ? `${sourceLabel(s, i)}\n${s.url}`
-                        : sourceLabel(s, i)
+          <div className="source-tabs-scroll">
+            {project.sources.map((s, i) => {
+              const tabMixed = isMixedSource(s);
+              const tabErr = !!s.fetchError && !s.transcriptRaw.trim();
+              const derived = isDerivedSource(s);
+              const tag = mixRefTag.get(s.id);
+              const kind = tabMixed && !derived ? "mix" : derived ? "derived" : s.url.trim() ? "video" : "text";
+              const icon = kind === "mix" ? "✦" : kind === "derived" ? "↳" : kind === "video" ? "▶" : "¶";
+              const label = kind === "mix" ? s.title.trim() || "Birleşik" : sourceLabel(s, i);
+              return (
+                <div
+                  key={s.id}
+                  className={
+                    `source-tab k-${kind}` +
+                    (s.id === source.id ? " on" : "") +
+                    (proc.running && proc.sourceId === s.id ? " busy" : "") +
+                    (tabErr ? " err" : "")
                   }
-                  onClick={() => onSelectSource(s.id)}
                 >
-                  {tabMixed && <span className="source-mix-icon" aria-hidden="true">✦ </span>}
-                  {sourceLabel(s, i)}
-                </button>
-                {(project.sources.length > 1 || s.url || s.transcriptRaw || s.segments.length > 0) && (
                   <button
-                    className="source-tab-x"
-                    disabled={proc.running}
-                    title={proc.running ? "İşlem bitince kaynak silinebilir" : "Kaynağı sil"}
-                    aria-label="Kaynağı sil"
-                    onClick={() => onRemoveSource(s.id)}
+                    className="source-tab-btn"
+                    role="tab"
+                    aria-selected={s.id === source.id}
+                    title={tabErr ? `${label}\nHata: ${s.fetchError}` : s.url ? `${label}\n${s.url}` : label}
+                    onClick={() => onSelectSource(s.id)}
                   >
-                    ×
+                    <span className="source-tab-icon" aria-hidden="true">{icon}</span>
+                    {tag && <span className="mix-tag">{tag}</span>}
+                    <span className="source-tab-label">{label}</span>
                   </button>
-                )}
-              </div>
-            );
-          })}
-          {canSynthesize && (
-            <button
-              className="source-mix-btn"
-              disabled={proc.running}
-              title={hasMixedTab ? "Tüm kaynak videoları tek akıcı scriptte yeniden birleştir" : "Projedeki videoları tek akıcı scriptte birleştir"}
-              onClick={onSynthesize}
-            >
-              ✦ {hasMixedTab ? "Yeniden birleştir" : "Birleştir"}
-            </button>
-          )}
+                  {(project.sources.length > 1 || s.url || s.transcriptRaw || s.segments.length > 0) && (
+                    <button
+                      className="source-tab-x"
+                      disabled={proc.running}
+                      title={proc.running ? "İşlem bitince kaynak silinebilir" : "Kaynağı sil"}
+                      aria-label="Kaynağı sil"
+                      onClick={() => onRemoveSource(s.id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
           <button
-            className="source-add"
+            className={"source-add" + (adding ? " on" : "")}
             disabled={proc.running}
-            title={proc.running ? "İşlem bitince yeni kaynak eklenebilir" : "Başka bir YouTube videosu ya da kendi metninizi kaynak olarak ekleyin"}
+            title={proc.running ? "İşlem bitince yeni kaynak eklenebilir" : "Video ya da metin kaynağı ekle"}
+            aria-label="Kaynak ekle"
             onClick={() => setAdding((a) => !a)}
           >
-            ＋ Kaynak
+            ＋
           </button>
         </div>
       )}
-      {mixed && (mixLegend.length > 0 || failedSources.length > 0) && (
-        <div className="mix-bar" role="region" aria-label="Birleşik kaynak videoları">
-          {mixLegend.map((item) => {
-            const playable = !!videoIdOf(item.source.url);
-            const isActiveVideo = item.source.id === activeVideoSrc?.id;
-            return (
-              <div key={item.source.id} className={"mix-chip" + (isActiveVideo ? " on" : "")}>
-                <button
-                  type="button"
-                  className="mix-chip-main"
-                  onClick={() => (playable ? onSelectMixVideo(item.source.id) : onSelectSource(item.source.id))}
-                  title={playable ? `Video panelinde aç: ${item.title}` : item.title}
-                >
-                  <span className="mix-tag">{item.tag}</span>
-                  <span className="ellipsis">{item.title}</span>
-                </button>
-                <button
-                  type="button"
-                  className="mix-chip-tab"
-                  onClick={() => onSelectSource(item.source.id)}
-                  title="Bu kaynağın kendi sekmesine git (altyazı / yeniden dene)"
-                  aria-label={`${item.tag} sekmesine git`}
-                >
-                  ↗
-                </button>
-              </div>
-            );
-          })}
+      {mixed && failedSources.length > 0 && (
+        <div className="mix-bar" role="region" aria-label="Alınamayan kaynaklar">
           {failedSources.map((fs, i) => (
             <button
               key={fs.id}
@@ -1025,16 +1078,34 @@ export function LeftPane({
           <SourceForm
             submitLabel="Ekle"
             autoFocus
-            onUrls={(urls, t) => {
+            urlAi={
+              hasScriptTarget
+                ? { label: "Mevcut metinle birleştir", hint: "Yeni kaynağın bilgileri mevcut metne yedirilir; değişiklikleri onaylamadan uygulanmaz.", merge: true }
+                : { label: "AI ile işle", hint: "İşaretsizse yalnızca altyazı çekilir; AI'ı sonra menüden çalıştırırsınız." }
+            }
+            textAi={hasScriptTarget ? { label: "Mevcut metinle birleştir", hint: "Metnin bilgileri mevcut metne yedirilir; onaylamadan uygulanmaz.", merge: true } : undefined}
+            onUrls={(urls, t, o) => {
               setAdding(false);
-              onAddUrls(urls, t);
+              onAddUrls(urls, t, o);
             }}
-            onText={(text, t) => {
+            onText={(text, t, o) => {
               setAdding(false);
-              onAddTextSource(text, t);
+              onAddTextSource(text, t, o);
             }}
           />
         </div>
+      )}
+      {mergeOpen && (
+        <MergeSourcesDialog
+          candidates={mergeCandidates}
+          labelOf={(s) => sourceLabel(s, project.sources.indexOf(s))}
+          targetLabel={mixTarget ? mixTarget.title.trim() || "Birleşik Script" : sourceLabel(source, project.sources.indexOf(source))}
+          onCancel={() => setMergeOpen(false)}
+          onConfirm={(ids, instruction) => {
+            setMergeOpen(false);
+            onMergeSources(ids, { instruction: instruction || undefined, targetId: mixTarget?.id });
+          }}
+        />
       )}
       {busyHere && (proc.phase === "transcript" || proc.phase === "subs") && (
         <div className="ytdlp-note muted">{note || proc.progress?.label || "İşlem başlatılıyor…"}</div>
@@ -1151,6 +1222,7 @@ export function LeftPane({
                     initialUrl={source.url}
                     initialTitle={source.title}
                     submitLabel="Başlat"
+                    urlAi={{ label: "AI ile işle", hint: "İşaretsizse yalnızca video(lar) ve altyazıları eklenir; AI'ı sonra “Yeniden işle” menüsünden çalıştırırsınız." }}
                     onUrls={onFetchUrls}
                     onText={onFetchText}
                   />

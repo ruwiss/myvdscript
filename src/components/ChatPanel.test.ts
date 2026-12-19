@@ -125,6 +125,7 @@ describe("ChatPanel (orta sohbet ve birleşik Açıkla)", () => {
           onSelectSource: () => {},
           onAddUrls: () => {},
           onSynthesize: () => {},
+          onMergeSources: () => {},
           activeVideoSourceId: "s1",
           onSelectMixVideo: () => {},
           onPlayMark: () => {},

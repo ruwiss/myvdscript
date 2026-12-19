@@ -147,10 +147,15 @@ interface Props {
   onChaptersTr: (v: { src: string[]; tr: string[] }) => void;
   settings: Settings;
   onToast: (msg: string, kind?: "error" | "info") => void;
+  /** Birleşik scriptte kaynak videolar arasında geçiş (V1, V2…). */
+  switcher?: { items: { id: string; tag: string; title: string }[]; activeId: string; onSelect: (id: string) => void };
+  /** Video, senaryo alanının üstüne genişletildi mi? */
+  wide?: boolean;
+  onToggleWide?: () => void;
 }
 
 /** Orta panel: gömülü YouTube videosu, oynatma kontrolleri, canlı altyazı, bölümler ve video bilgisi. */
-export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segments, videoSourceId, chaptersTr, onChaptersTr, settings, onToast }: Props) {
+export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segments, videoSourceId, chaptersTr, onChaptersTr, settings, onToast, switcher, wide, onToggleWide }: Props) {
   const id = videoIdOf(url);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [meta, setMeta] = useState<Meta | null>(id ? metaCache.get(id) ?? null : null);
@@ -365,8 +370,39 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
 
   return (
     <div className="pane video-pane">
-      <div className="pane-head">
+      <div className="pane-head video-pane-head">
         <span className="pane-title">Video</span>
+        {switcher && switcher.items.length > 1 && (
+          <div className="video-switch" role="tablist" aria-label="Kaynak videolar">
+            {switcher.items.map((it) => (
+              <button
+                key={it.id}
+                role="tab"
+                aria-selected={it.id === switcher.activeId}
+                className={"video-switch-btn" + (it.id === switcher.activeId ? " on" : "")}
+                title={it.title}
+                onClick={() => switcher.onSelect(it.id)}
+              >
+                {it.tag}
+              </button>
+            ))}
+            <span className="video-switch-title ellipsis" title={switcher.items.find((x) => x.id === switcher.activeId)?.title}>
+              {switcher.items.find((x) => x.id === switcher.activeId)?.title}
+            </span>
+          </div>
+        )}
+        <span className="spacer" />
+        {onToggleWide && (
+          <button
+            className={"icon-btn video-wide-btn" + (wide ? " on" : "")}
+            onClick={onToggleWide}
+            title={wide ? "Videoyu orta sütuna geri al" : "Videoyu senaryo alanının üstüne genişlet"}
+            aria-label={wide ? "Geniş video modunu kapat" : "Geniş video modu"}
+            aria-pressed={!!wide}
+          >
+            {wide ? <Icon d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /> : <Icon d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />}
+          </button>
+        )}
       </div>
       <div className="video-scroll">
         <div className="video-player-top">
@@ -421,6 +457,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
             </>
           )}
         </div>
+        <div className="video-side">
         {vs.error && (
           <div className="banner error">
             <span>{vs.error}</span>
@@ -521,6 +558,7 @@ export function VideoPanel({ url, title, marks, transcriptRaw, origLang, segment
                   ? "Video çalarken Türkçe çeviri burada görünür"
                   : "Video çalarken orijinal altyazı burada görünür")}
           </span>
+        </div>
         </div>
         </div>
 

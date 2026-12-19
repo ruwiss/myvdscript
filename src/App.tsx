@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ConfirmDialog, NewProjectDialog, TextDialog } from "./components/Dialogs";
@@ -10,6 +10,7 @@ import { SubtitlePicker } from "./components/SubtitlePicker";
 import { TopBar } from "./components/TopBar";
 import { VideoPanel } from "./components/VideoPanel";
 import { ChatPanel, type ChatExplainRequest } from "./components/ChatPanel";
+import { MergeReviewDialog } from "./components/MergeDialogs";
 import { usePipeline } from "./hooks/usePipeline";
 import { useVideoStats } from "./hooks/useVideoStats";
 import { useProjectStore, type PipelineLifecycle } from "./hooks/useProjectStore";
@@ -36,6 +37,7 @@ import { CENTER_CHAT_FALLBACK_RATIO, clampCenterChatRatio, resolveCenterChatHeig
 const DEFAULTS = DEFAULT_SETTINGS;
 const CLEANUP_SNOOZE_KEY = "sa.cleanupSnoozedUntil";
 const CENTER_CHAT_OPEN_KEY = "sa.chatOpen";
+const VIDEO_WIDE_KEY = "sa.videoWide";
 const CENTER_CHAT_H_KEY = "sa.centerChatH";
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -63,7 +65,7 @@ type Dialog =
   | { kind: "newProject" }
   | { kind: "rename"; id: string }
   | { kind: "delete"; id: string }
-  | { kind: "duplicate"; urls: string[]; customTitle?: string; existingId: string; existingTitle: string; matchCount: number }
+  | { kind: "duplicate"; urls: string[]; customTitle?: string; ai?: boolean; existingId: string; existingTitle: string; matchCount: number }
   | { kind: "clear" }
   | { kind: "removeSource"; id: string }
   | null;
@@ -106,6 +108,8 @@ export default function App() {
   const [rightSearchReq, setRightSearchReq] = useState<PaneSearchRequest | null>(null);
   /** Çoklu video birleşik sekmesindeyken orta panelde seçili olan kaynak videonun kimliği. */
   const [mixVideoId, setMixVideoId] = useState<string | null>(null);
+  const [videoWide, setVideoWide] = useState(() => localStorage.getItem(VIDEO_WIDE_KEY) === "1");
+  const [wideMetrics, setWideMetrics] = useState({ top: 45, midHead: 45, rightHead: 45 });
   /** Orta panelde açılan AI sohbet ("Sor" / "Açıkla") durumu ve dikey yeniden boyutlandırma. */
   const [chatOpen, setChatOpen] = useState(() => localStorage.getItem(CENTER_CHAT_OPEN_KEY) === "1");
   const [chatFocusTick, setChatFocusTick] = useState(0);
@@ -245,7 +249,7 @@ export default function App() {
     }
   };
 
-  const startFromLinks = async (rawUrls: string[], customTitle?: string) => {
+  const startFromLinks = async (rawUrls: string[], customTitle?: string, ai = true) => {
     const urls = rawUrls.map((u) => u.trim()).filter(Boolean);
     if (!urls.length) return;
     setDialog(null);
@@ -256,12 +260,22 @@ export default function App() {
         const url = urls[0];
         if (busy) {
           const p = await createProject("Yükleniyor…", url, newProjectExtra(), false);
-          pipe.fetchForSource(p.sources[0].id, url, undefined, p.id);
+          pipe.fetchForSource(p.sources[0].id, url, undefined, p.id, ai);
           return;
         }
         const p = await createProject("Yükleniyor…", url, newProjectExtra());
         setView("project");
-        pipe.fetchForSource(p.sources[0].id, url, undefined, p.id);
+        pipe.fetchForSource(p.sources[0].id, url, undefined, p.id, ai);
+        return;
+      }
+
+      if (!ai) {
+        // Yalnızca videolar eklenir; birleştirme sonradan elle başlatılır.
+        const p = await createProject(customTitle?.trim() || "Yükleniyor…", urls[0], newProjectExtra(), !busy);
+        const videoSources = urls.map((u, i) => (i === 0 ? { ...p.sources[0], url: u } : makeSource(u, "")));
+        await updateProject(p.id, (cur) => ({ ...cur, sources: videoSources, activeSourceId: videoSources[0].id }));
+        if (!busy) setView("project");
+        pipe.fetchSourcesOnly(p.id, videoSources.map((s) => ({ sourceId: s.id, url: s.url })));
         return;
       }
 
@@ -286,7 +300,7 @@ export default function App() {
   };
 
   /** Aynı video(lar) başka projede varsa önce uyarır. */
-  const newFromLinks = (rawUrls: string[], customTitle?: string) => {
+  const newFromLinks = (rawUrls: string[], customTitle?: string, ai = true) => {
     const urls = rawUrls.map((u) => u.trim()).filter(Boolean);
     if (!urls.length) return;
     const vids = urls.map((u) => videoIdOf(u)).filter((v): v is string => !!v);
@@ -299,9 +313,9 @@ export default function App() {
       }
     }
     if (dup) {
-      setDialog({ kind: "duplicate", urls, customTitle, existingId: dup.id, existingTitle: dup.title, matchCount: dup.count });
+      setDialog({ kind: "duplicate", urls, customTitle, ai, existingId: dup.id, existingTitle: dup.title, matchCount: dup.count });
     } else {
-      void startFromLinks(urls, customTitle);
+      void startFromLinks(urls, customTitle, ai);
     }
   };
 
@@ -537,6 +551,44 @@ export default function App() {
   const showCenterChat = chatOpen && !!source && (effectiveSegments.length > 0 || !!source.transcriptRaw.trim());
   const hasCenterPane = hasVideoPane || showCenterChat;
   const { splitRef, L, M, startDrag } = useSplitLayout(settings, patchSettings, hasCenterPane);
+  const wideOn = videoWide && hasVideoPane;
+  const toggleVideoWide = useCallback(() => {
+    setVideoWide((v) => {
+      localStorage.setItem(VIDEO_WIDE_KEY, v ? "0" : "1");
+      return !v;
+    });
+  }, []);
+  // Geniş video modu: video bandı, orta ve sağ panel başlıklarının altından başlar; başlık yükseklikleri ölçülür.
+  useLayoutEffect(() => {
+    const split = splitRef.current;
+    if (!wideOn || !split) return;
+    const measure = () => {
+      const box = split.getBoundingClientRect();
+      const mh = split.querySelector<HTMLElement>(".split-mid .video-pane-head");
+      const rh = split.querySelector<HTMLElement>(".split-right .pane > .pane-head");
+      const midHead = mh ? mh.getBoundingClientRect().bottom - box.top : 45;
+      const rightHead = rh ? rh.getBoundingClientRect().bottom - box.top : 45;
+      const top = Math.max(midHead, rightHead);
+      setWideMetrics((prev) => (prev.top === top && prev.midHead === midHead && prev.rightHead === rightHead ? prev : { top, midHead, rightHead }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(split);
+    const rh = split.querySelector<HTMLElement>(".split-right .pane > .pane-head");
+    if (rh) ro.observe(rh);
+    return () => ro.disconnect();
+  }, [wideOn, splitRef, project?.id, source?.id, view]);
+  const videoSwitcher = useMemo(() => {
+    if (!project || !source || !isMixedSource(source) || !videoSource) return undefined;
+    const items = (source.mixedFrom ?? [])
+      .map((ref) => {
+        const s = project.sources.find((x) => x.id === ref.sourceId);
+        return s && videoIdOf(s.url) ? { id: s.id, tag: ref.tag, title: s.title.trim() || sourceLabel(s, project.sources.indexOf(s)) } : null;
+      })
+      .filter((x): x is { id: string; tag: string; title: string } => !!x);
+    return items.length > 1 ? { items, activeId: videoSource.id, onSelect: setMixVideoId } : undefined;
+  }, [project, source, videoSource]);
 
   const videoKey = videoSource ? (videoIdOf(videoSource.url) ?? videoSource.id) : "";
   useEffect(() => {
@@ -766,7 +818,20 @@ export default function App() {
       />
 
       {showProject && project && source ? (
-        <main className="split" ref={splitRef}>
+        <main
+          className={"split" + (wideOn ? " video-wide" : "")}
+          ref={splitRef}
+          style={
+            wideOn
+              ? ({
+                  "--mid-left": `calc(${L * 100}% + 1px)`,
+                  "--wide-top": `${wideMetrics.top}px`,
+                  "--mid-pad": `${Math.max(0, wideMetrics.top - wideMetrics.midHead)}px`,
+                  "--right-pad": `${Math.max(0, wideMetrics.top - wideMetrics.rightHead)}px`,
+                } as React.CSSProperties)
+              : undefined
+          }
+        >
           <div
             className="split-left"
             ref={leftWrapRef}
@@ -797,6 +862,7 @@ export default function App() {
               onSelectSource={onSelectSource}
               onAddUrls={pipe.addSourcesFromUrls}
               onSynthesize={() => void pipe.synthesizeProject()}
+              onMergeSources={pipe.mergeSources}
               activeVideoSourceId={videoSource?.id ?? null}
               onSelectMixVideo={setMixVideoId}
               onPlayMark={onPlayMark}
@@ -833,6 +899,9 @@ export default function App() {
                       onChaptersTr={(v) => mutate((p) => patchSource(p, videoSource.id, (x) => ({ ...x, chaptersTr: v })))}
                       settings={settings}
                       onToast={toast}
+                      switcher={videoSwitcher}
+                      wide={wideOn}
+                      onToggleWide={toggleVideoWide}
                     />
                   </div>
                 )}
@@ -966,6 +1035,20 @@ export default function App() {
           onCancel={() => pipe.setSubPick(null)}
         />
       )}
+      {pipe.mergeReview && project?.id === pipe.mergeReview.projectId && (
+        <MergeReviewDialog
+          oldText={pipe.mergeReview.oldText}
+          newText={pipe.mergeReview.newText}
+          instruction={pipe.mergeReview.instruction}
+          sourceLabels={pipe.mergeReview.sourceIds.map((id) => {
+            const i = project.sources.findIndex((x) => x.id === id);
+            return i >= 0 ? sourceLabel(project.sources[i], i) : "kaynak";
+          })}
+          onAccept={() => void pipe.acceptMerge()}
+          onReject={pipe.rejectMerge}
+          onRetry={pipe.retryMerge}
+        />
+      )}
       {dialog?.kind === "newProject" && (
         <NewProjectDialog stages={settings.stages} onBlank={newBlank} onLinks={newFromLinks} onCancel={() => setDialog(null)} />
       )}
@@ -990,7 +1073,7 @@ export default function App() {
             <div className="modal-foot">
               <button className="btn" onClick={() => setDialog(null)}>Vazgeç</button>
               <button className="btn" onClick={() => (setDialog(null), openFromHome(dialog.existingId))}>O projeyi aç</button>
-              <button className="btn primary" onClick={() => void startFromLinks(dialog.urls, dialog.customTitle)} autoFocus>Yine de oluştur</button>
+              <button className="btn primary" onClick={() => void startFromLinks(dialog.urls, dialog.customTitle, dialog.ai)} autoFocus>Yine de oluştur</button>
             </div>
           </div>
         </div>

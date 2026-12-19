@@ -38,3 +38,14 @@ describe("transkript temizleme", () => {
     expect(paras.join(" ")).not.toContain("[");
   });
 });
+
+describe("transkript temizleme: paragraf zamanları", () => {
+  it("keepTimes ile yalnızca paragraf başına ilk satırın zamanını yazar", () => {
+    const raw = Array.from({ length: 80 }, (_, i) => `[${String(Math.floor(i / 6)).padStart(2, "0")}:${String((i * 10) % 60).padStart(2, "0")}] Cümle numarası ${i} burada bitiyor.`).join("\n");
+    const paras = cleanTranscript(raw, { keepTimes: true }).split("\n\n");
+    expect(paras[0].startsWith("[00:00] Cümle numarası 0")).toBe(true);
+    expect(paras.length).toBeGreaterThan(1);
+    expect(paras.every((p) => /^\[\d{2}:\d{2}\] /.test(p))).toBe(true);
+    expect(paras[1].slice(8)).not.toContain("[");
+  });
+});
