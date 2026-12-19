@@ -1348,7 +1348,7 @@ mark.search-hit-active .ent-term { color: #14151b; background: transparent; bord
   border-radius: 8px; overflow: hidden;
 }
 .split.video-wide .video-scroll { padding-top: calc(var(--wide-h) + var(--mid-pad)); }
-.split.video-wide .split-right .pane > .pane-head { margin-bottom: calc(var(--wide-h) + var(--right-pad)); }
+.split.video-wide .split-right .pane { padding-top: calc(var(--wide-h) + var(--right-pad)); box-sizing: border-box; }
 
 /* ── Birleştirme: kaynak seçimi ve fark görünümü ── */
 .merge-modal { width: min(560px, calc(100vw - 28px)); }

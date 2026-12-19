@@ -558,25 +558,26 @@ export default function App() {
       return !v;
     });
   }, []);
-  // Geniş video modu: video bandı, orta ve sağ panel başlıklarının altından başlar; başlık yükseklikleri ölçülür.
+  // Geniş video modu: video bandı orta panel başlığının altından başlar; sağ panelin araç çubuğu bandın altına iner.
   useLayoutEffect(() => {
     const split = splitRef.current;
     if (!wideOn || !split) return;
     const measure = () => {
       const box = split.getBoundingClientRect();
       const mh = split.querySelector<HTMLElement>(".split-mid .video-pane-head");
-      const rh = split.querySelector<HTMLElement>(".split-right .pane > .pane-head");
+      const rp = split.querySelector<HTMLElement>(".split-right .pane");
       const midHead = mh ? mh.getBoundingClientRect().bottom - box.top : 45;
-      const rightHead = rh ? rh.getBoundingClientRect().bottom - box.top : 45;
-      const top = Math.max(midHead, rightHead);
+      // Sağ panel başlığı (araç çubuğu) bandın altına, yazı alanının hemen üstüne iner.
+      const rightHead = rp ? rp.getBoundingClientRect().top - box.top : 0;
+      const top = midHead;
       setWideMetrics((prev) => (prev.top === top && prev.midHead === midHead && prev.rightHead === rightHead ? prev : { top, midHead, rightHead }));
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(split);
-    const rh = split.querySelector<HTMLElement>(".split-right .pane > .pane-head");
-    if (rh) ro.observe(rh);
+    const mh = split.querySelector<HTMLElement>(".split-mid .video-pane-head");
+    if (mh) ro.observe(mh);
     return () => ro.disconnect();
   }, [wideOn, splitRef, project?.id, source?.id, view]);
   const videoSwitcher = useMemo(() => {
